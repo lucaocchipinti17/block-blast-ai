@@ -2,9 +2,11 @@
 round_planner_gui.py
 ====================
 
-GUI round planner for Block Blast.
+Tkinter GUI round planner for Block Blast, now gated by backend auth.
 
 Features:
+- Terminal login / re-login flow before the GUI opens
+- Stored session restore and periodic backend validation
 - Editable current board (8x8) via click-to-toggle cells
 - Three piece editors (5x5) via click-to-toggle cells
 - Three move previews (8x8), always ordered left->right as Move 1/2/3
@@ -16,14 +18,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import tkinter as tk
 import time
 import sys
 from tkinter import messagebox
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import numpy as np
 
@@ -31,22 +32,24 @@ import numpy as np
 if __package__ is None or __package__ == "":
     sys.path.append(str(Path(__file__).resolve().parents[2]))
 
+from client.auth.backend_client import BackendAuthError
+from client.auth.service import AuthService
+from client.auth.session_store import SessionData
 from client.core.board import Board
 from client.core.game import STREAK_CLEAR_WINDOW, calculate_score
 from client.vision.live_cv_bridge import LiveCVConfig, LiveCVPlanner
 from client.engine.model import HeuristicAgent
 from client.vision.piece_bank_detector import PieceBankDetectorConfig
-from client.core.pieces import ALL_PIECES
 from client.vision.stream_capture import CaptureConfig
+from client.planner.piece_catalog import (
+    PieceMeta,
+    build_piece_catalog,
+    footprint_from_grid,
+    key_from_matrix,
+)
 
 PROFILE_MODES = ("auto", "safe", "balanced", "aggressive")
-
-
-@dataclass(frozen=True)
-class PieceMeta:
-    name: str
-    piece: np.ndarray
-    key: str
+VALIDATION_INTERVAL_MS = 15 * 60 * 1000
 
 
 @dataclass(frozen=True)
@@ -56,45 +59,6 @@ class RoundSnapshot:
     streak: int
     moves_since_clear: int
     source_label: str
-
-
-def piece_footprint(piece: np.ndarray) -> np.ndarray:
-    cells, h, w = Board.get_footprint(piece)
-    out = np.zeros((h, w), dtype=np.int8)
-    for r, c in cells:
-        out[r, c] = 1
-    return out
-
-
-def key_from_footprint(fp: np.ndarray) -> str:
-    return "/".join("".join("1" if c else "0" for c in row) for row in fp)
-
-
-def build_piece_map() -> Dict[str, List[PieceMeta]]:
-    by_key: Dict[str, List[PieceMeta]] = {}
-
-    for name, piece in sorted(ALL_PIECES.items()):
-        fp = piece_footprint(piece)
-        key = key_from_footprint(fp)
-        by_key.setdefault(key, []).append(PieceMeta(name=name, piece=piece, key=key))
-
-    def alias_rank(meta: PieceMeta) -> tuple[int, str]:
-        if re.match(r"^I\d+_(0|90|180|270)$", meta.name):
-            return (1, meta.name)
-        return (0, meta.name)
-
-    for key in by_key:
-        by_key[key].sort(key=alias_rank)
-    return by_key
-
-
-def footprint_from_editor(grid: np.ndarray) -> Optional[np.ndarray]:
-    rows, cols = np.where(grid != 0)
-    if len(rows) == 0:
-        return None
-    r0, r1 = int(rows.min()), int(rows.max())
-    c0, c1 = int(cols.min()), int(cols.max())
-    return grid[r0 : r1 + 1, c0 : c1 + 1].astype(np.int8)
 
 
 def parse_norm_roi_xyxy(raw: str) -> tuple[float, float, float, float]:
@@ -115,14 +79,6 @@ def derive_norm_roi_from_approx_abs(
     roi_xyxy: tuple[float, float, float, float],
     max_extent: float = 0.98,
 ) -> tuple[float, float, float, float]:
-    """
-    Convert approximate absolute pixel coordinates to normalized ROI (x0,y0,x1,y1).
-
-    Robust behavior:
-    - accepts approximate values (including ROI partly outside window bounds)
-    - preserves center/extent when possible
-    - clamps into [0,1] while keeping a valid rectangle
-    """
     wx0, wy0, wx1, wy1 = [float(v) for v in window_xyxy]
     rx0, ry0, rx1, ry1 = [float(v) for v in roi_xyxy]
 
@@ -170,6 +126,7 @@ DEFAULT_BANK_ROI_NORM = derive_norm_roi_from_approx_abs(
 
 RUNTIME_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "runtime_config.json"
 DEFAULT_RUNTIME_CONFIG = {
+    "auth_api_base_url": "http://127.0.0.1:5000",
     "live_window_title_contains": "Movie Recording",
     "live_bank_roi_norm_xyxy": DEFAULT_BANK_ROI_NORM,
     "expected_cell_px": 20.0,
@@ -201,6 +158,13 @@ def load_runtime_config(path: Path = RUNTIME_CONFIG_PATH) -> dict:
 
     if not isinstance(raw, dict):
         raise RuntimeError(f"Runtime config at {path} must be a JSON object.")
+
+    api_base_url = raw.get("auth_api_base_url")
+    if api_base_url is not None:
+        api_base_url = str(api_base_url).strip()
+        if not api_base_url:
+            raise RuntimeError("auth_api_base_url must be a non-empty string.")
+        cfg["auth_api_base_url"] = api_base_url.rstrip("/")
 
     title = raw.get("live_window_title_contains")
     if title is not None:
@@ -235,6 +199,142 @@ def load_runtime_config(path: Path = RUNTIME_CONFIG_PATH) -> dict:
     return cfg
 
 
+class AuthDialog(tk.Toplevel):
+    def __init__(self, parent: tk.Widget, auth_service: AuthService, note: Optional[str] = None):
+        super().__init__(parent)
+        self.auth_service = auth_service
+        self.result: Optional[SessionData] = None
+        self.cancelled = False
+
+        self.title("Block Blast Login")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+
+        self.note_var = tk.StringVar(value=note or "Sign in to continue.")
+        self.status_var = tk.StringVar(value="")
+        self.email_var = tk.StringVar()
+        self.password_var = tk.StringVar()
+        self.activation_key_var = tk.StringVar()
+
+        root = tk.Frame(self, padx=16, pady=16)
+        root.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(root, text="Block Blast Solver", font=("Helvetica", 14, "bold")).pack(anchor="w")
+        tk.Label(root, textvariable=self.note_var, fg="#2a4d8f", justify="left", wraplength=360).pack(
+            anchor="w",
+            pady=(8, 12),
+        )
+        tk.Label(root, text=f"API: {auth_service.client.base_url}", fg="#555").pack(anchor="w")
+        tk.Label(root, text=f"Device: {auth_service.device_label}", fg="#555").pack(anchor="w")
+        tk.Label(root, text="This Mac will be bound to the account license.", fg="#555").pack(anchor="w", pady=(0, 12))
+
+        form = tk.Frame(root)
+        form.pack(fill=tk.X)
+        tk.Label(form, text="Email").grid(row=0, column=0, sticky="w")
+        email_entry = tk.Entry(form, textvariable=self.email_var, width=34)
+        email_entry.grid(row=1, column=0, sticky="ew", pady=(2, 10))
+        tk.Label(form, text="Password").grid(row=2, column=0, sticky="w")
+        password_entry = tk.Entry(form, textvariable=self.password_var, show="*", width=34)
+        password_entry.grid(row=3, column=0, sticky="ew", pady=(2, 10))
+        tk.Label(form, text="Activation Key (paid setup only)").grid(row=4, column=0, sticky="w")
+        activation_entry = tk.Entry(form, textvariable=self.activation_key_var, width=34)
+        activation_entry.grid(row=5, column=0, sticky="ew", pady=(2, 10))
+        form.columnconfigure(0, weight=1)
+
+        tk.Label(root, textvariable=self.status_var, fg="#b00020", justify="left", wraplength=360).pack(
+            anchor="w",
+            pady=(0, 12),
+        )
+
+        buttons = tk.Frame(root)
+        buttons.pack(fill=tk.X)
+        tk.Button(buttons, text="Cancel", command=self._cancel).pack(side=tk.RIGHT)
+        tk.Button(buttons, text="Start Trial", command=self._start_trial, width=12).pack(side=tk.RIGHT, padx=(0, 8))
+        tk.Button(buttons, text="Activate Key", command=self._activate_license, width=12).pack(side=tk.RIGHT, padx=(0, 8))
+        tk.Button(buttons, text="Log In", command=self._submit, width=12).pack(side=tk.RIGHT, padx=(0, 8))
+
+        self.bind("<Return>", lambda _event: self._submit())
+        self.bind("<Escape>", lambda _event: self._cancel())
+        email_entry.focus_set()
+        self.after(10, self._center_over_parent)
+
+    def _center_over_parent(self) -> None:
+        self.update_idletasks()
+        parent = self.master
+        if parent is None:
+            return
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        ph = parent.winfo_height()
+        ww = self.winfo_width()
+        wh = self.winfo_height()
+        x = px + max(0, (pw - ww) // 2)
+        y = py + max(0, (ph - wh) // 3)
+        self.geometry(f"+{x}+{y}")
+
+    def _credentials(self) -> Optional[tuple[str, str]]:
+        email = self.email_var.get().strip()
+        password = self.password_var.get()
+        if not email or not password:
+            self.status_var.set("Enter both email and password.")
+            return None
+        return email, password
+
+    def _submit(self) -> None:
+        credentials = self._credentials()
+        if credentials is None:
+            return
+        email, password = credentials
+        try:
+            self.result = self.auth_service.login(email=email, password=password)
+        except BackendAuthError as exc:
+            self.password_var.set("")
+            self.status_var.set(str(exc))
+            return
+        self.destroy()
+
+    def _activate_license(self) -> None:
+        credentials = self._credentials()
+        if credentials is None:
+            return
+        email, password = credentials
+        activation_key = self.activation_key_var.get().strip()
+        if not activation_key:
+            self.status_var.set("Enter the activation key from your purchase.")
+            return
+        try:
+            self.result = self.auth_service.register_and_login(
+                email=email,
+                password=password,
+                activation_key=activation_key,
+            )
+        except BackendAuthError as exc:
+            self.password_var.set("")
+            self.status_var.set(str(exc))
+            return
+        self.destroy()
+
+    def _start_trial(self) -> None:
+        credentials = self._credentials()
+        if credentials is None:
+            return
+        email, password = credentials
+        try:
+            self.result = self.auth_service.start_trial(email=email, password=password)
+        except BackendAuthError as exc:
+            self.password_var.set("")
+            self.status_var.set(str(exc))
+            return
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.cancelled = True
+        self.destroy()
+
+
 class ToggleGrid(tk.Canvas):
     def __init__(
         self,
@@ -259,7 +359,6 @@ class ToggleGrid(tk.Canvas):
         self.cell = cell
         self.editable = editable
         self.grid_data = np.zeros((rows, cols), dtype=np.int8)
-        # 0 = empty, 1 = filled/default, 2 = highlighted (used in move previews)
         self._fill_colors = {
             0: "#ffffff",
             1: "#2b2b2b",
@@ -295,7 +394,6 @@ class ToggleGrid(tk.Canvas):
         if (r, c) in self._drag_seen:
             return
         self._drag_seen.add((r, c))
-        # Toggle only editable states (0/1). Ignore preview highlight state 2.
         self.grid_data[r, c] = 0 if self.grid_data[r, c] else 1
         self._draw()
 
@@ -370,15 +468,15 @@ class MovePreviewPanel(tk.Frame):
 
 
 class PlannerGUI(tk.Tk):
-    def __init__(self, profile_mode: str = "auto"):
+    def __init__(self, profile_mode: str, auth_service: AuthService, session: Optional[SessionData] = None):
         super().__init__()
         self.title("Block Blast Round Planner")
-        self.resizable(False, False)
+        self.resizable(True, True)
         if profile_mode not in PROFILE_MODES:
             raise ValueError(f"Invalid profile mode '{profile_mode}'. Expected one of: {', '.join(PROFILE_MODES)}")
         self.profile_mode = profile_mode
 
-        self.by_key = build_piece_map()
+        _, self.by_key = build_piece_catalog()
         self.agent = HeuristicAgent()
         self.board = Board()
         self.score = 0
@@ -392,6 +490,11 @@ class PlannerGUI(tk.Tk):
         self.timer_job: Optional[str] = None
         self.timer_end_monotonic: Optional[float] = None
         self.live_planner: Optional[LiveCVPlanner] = None
+        self.validation_job: Optional[str] = None
+        self.session: Optional[SessionData] = session
+        self.reauth_required = False
+        self.reauth_message = ""
+
         try:
             self.runtime_config = load_runtime_config()
         except Exception as exc:  # noqa: BLE001
@@ -401,6 +504,8 @@ class PlannerGUI(tk.Tk):
                 "Runtime Config",
                 f"Failed to load {RUNTIME_CONFIG_PATH.name}; using defaults.\n\n{exc}",
             )
+
+        self.auth_service = auth_service
 
         self.live_window_title_var = tk.StringVar(value=str(self.runtime_config["live_window_title_contains"]))
         self.live_bank_roi_var = tk.StringVar(
@@ -412,10 +517,11 @@ class PlannerGUI(tk.Tk):
         self.live_capture_window_refresh_sec = float(self.runtime_config["capture_window_refresh_sec"])
         self.live_trigger_keybind = str(self.runtime_config["live_trigger_keybind"])
 
-        self.status_var = tk.StringVar(value="Draw board/pieces, then click Submit.")
+        self.status_var = tk.StringVar(value="Authenticating...")
         self.score_var = tk.StringVar(value="Score: 0   Streak: 0")
         self.timer_var = tk.StringVar(value=f"Time: {self._format_seconds(self.timer_remaining_seconds)}")
         self.profile_var = tk.StringVar(value="Profile: -")
+        self.auth_var = tk.StringVar(value="Not signed in")
 
         self._build_layout()
         self._sync_board_view()
@@ -423,6 +529,13 @@ class PlannerGUI(tk.Tk):
         self.live_status_var.set(f"Live stream: detached (config={RUNTIME_CONFIG_PATH.name})")
         self.bind_all(self.live_trigger_keybind, self._on_live_trigger)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.withdraw()
+
+        if session is not None:
+            self._set_session(session)
+            self.deiconify()
+        else:
+            self._prompt_for_login()
 
     def _build_layout(self) -> None:
         root = tk.Frame(self, padx=8, pady=8)
@@ -443,6 +556,8 @@ class PlannerGUI(tk.Tk):
 
         top_right = tk.Frame(top)
         top_right.pack(side=tk.RIGHT)
+        tk.Label(top_right, textvariable=self.auth_var, font=("Helvetica", 9), fg="#444").pack(side=tk.RIGHT, padx=(0, 10))
+        tk.Button(top_right, text="Logout", command=self._logout).pack(side=tk.RIGHT, padx=(0, 10))
         self.start_timer_btn = tk.Button(top_right, text="Start timer", command=self._start_timer)
         self.start_timer_btn.pack(side=tk.RIGHT)
         tk.Label(top_right, textvariable=self.timer_var, font=("Helvetica", 11, "bold")).pack(side=tk.RIGHT, padx=(0, 10))
@@ -518,6 +633,66 @@ class PlannerGUI(tk.Tk):
             fg="#555",
         ).grid(row=2, column=0, columnspan=7, sticky="w", pady=(6, 0))
 
+    def _set_session(self, session: SessionData) -> None:
+        self.session = session
+        self.reauth_required = False
+        self.reauth_message = ""
+        license_label = session.license_type or "license"
+        if session.license_expires_at:
+            license_label = f"{license_label} until {session.license_expires_at[:16]}"
+        self.auth_var.set(f"{session.email}  |  {license_label}")
+        self.status_var.set("Authenticated. Draw board/pieces, then click Submit.")
+        self._schedule_validation()
+
+    def _prompt_for_login(self, note: Optional[str] = None) -> None:
+        self.withdraw()
+        dialog = AuthDialog(self, self.auth_service, note=note)
+        self.wait_window(dialog)
+        if dialog.cancelled or dialog.result is None:
+            self._on_close()
+            return
+        self._set_session(dialog.result)
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def _schedule_validation(self) -> None:
+        if self.validation_job is not None:
+            self.after_cancel(self.validation_job)
+        interval_seconds = VALIDATION_INTERVAL_MS // 1000
+        if self.session is not None:
+            interval_seconds = max(60, int(self.session.heartbeat_interval_seconds or interval_seconds))
+        self.validation_job = self.after(interval_seconds * 1000, self._validate_session)
+
+    def _validate_session(self) -> None:
+        self.validation_job = None
+        if self.session is None:
+            return
+        refreshed = self.auth_service.validate_session(self.session)
+        if refreshed is None:
+            self.auth_service.logout()
+            self.session = None
+            self.auth_var.set("Not signed in")
+            self.status_var.set("Session expired. Please sign in again.")
+            self._detach_live_stream()
+            self._prompt_for_login("Session Expired: Please Log In Again")
+            return
+        self._set_session(refreshed)
+
+    def _logout(self) -> None:
+        self._cancel_validation_job()
+        self.auth_service.logout()
+        self.session = None
+        self.auth_var.set("Not signed in")
+        self._detach_live_stream()
+        self.status_var.set("Signed out.")
+        self._prompt_for_login("Signed Out: Please Log In Again")
+
+    def _cancel_validation_job(self) -> None:
+        if self.validation_job is not None:
+            self.after_cancel(self.validation_job)
+            self.validation_job = None
+
     def _clear_board(self) -> None:
         self.board = Board()
         self._sync_board_view()
@@ -567,7 +742,6 @@ class PlannerGUI(tk.Tk):
         if self.profile_mode != "auto":
             return self.profile_mode
         remaining = self._current_remaining_seconds()
-        # If timer has not started, stay on balanced.
         if (not self.timer_running) and remaining == self.timer_total_seconds:
             return "balanced"
         if remaining <= 120:
@@ -632,11 +806,11 @@ class PlannerGUI(tk.Tk):
     def _resolve_pieces(self) -> Optional[List[PieceMeta]]:
         chosen: List[PieceMeta] = []
         for i, panel in enumerate(self.panels, start=1):
-            fp = footprint_from_editor(panel.editor.get_data())
+            fp = footprint_from_grid(panel.editor.get_data())
             if fp is None:
                 messagebox.showerror("Invalid piece", f"Piece {i} is empty.")
                 return None
-            key = key_from_footprint(fp)
+            key = key_from_matrix(fp)
             matches = self.by_key.get(key, [])
             if not matches:
                 messagebox.showerror("Unknown shape", f"Piece {i} shape '{key}' is not in the catalog.")
@@ -651,7 +825,6 @@ class PlannerGUI(tk.Tk):
             rr = row + int(dr)
             cc = col + int(dc)
             if 0 <= rr < 8 and 0 <= cc < 8:
-                # Highlight currently placed piece in yellow on the move preview.
                 arr[rr, cc] = 2
         panel.preview.set_data(arr)
 
@@ -706,7 +879,6 @@ class PlannerGUI(tk.Tk):
         if self.live_planner is None:
             return
 
-        # Sync board from editable board view before planning.
         self.board = Board(self.board_view.get_data())
         active_profile = self._refresh_profile_label()
         try:
@@ -724,7 +896,14 @@ class PlannerGUI(tk.Tk):
         for i, det in enumerate(result.detection.pieces):
             self.panels[i].editor.set_data(det.piece_array_5x5.astype(np.int8))
             display_name = det.name or f"UNKNOWN_P{i + 1}"
-            meta = PieceMeta(name=display_name, piece=det.piece_array_5x5.astype(np.int8), key=det.key or "")
+            meta = PieceMeta(
+                name=display_name,
+                piece=det.piece_array_5x5.astype(np.int8),
+                key=det.key or "",
+                height=int(det.tight_matrix.shape[0]),
+                width=int(det.tight_matrix.shape[1]),
+                cells=int(det.tight_matrix.sum()),
+            )
             resolved.append(meta)
 
         self._run_round(
@@ -812,7 +991,6 @@ class PlannerGUI(tk.Tk):
             self.status_var.set("No moves applied.")
 
     def _submit(self) -> None:
-        # Sync board from editable board view before planning.
         self.board = Board(self.board_view.get_data())
 
         resolved = self._resolve_pieces()
@@ -823,6 +1001,9 @@ class PlannerGUI(tk.Tk):
         self._run_round(resolved=resolved, active_profile=active_profile, source_label="manual", clear_inputs=True)
 
     def _on_close(self) -> None:
+        self.reauth_required = False
+        self._cancel_validation_job()
+        self._cancel_timer_job()
         self._detach_live_stream()
         self.destroy()
 
@@ -836,8 +1017,17 @@ def main() -> None:
         help="Planning profile mode: auto (timer-based) or force one profile.",
     )
     args = parser.parse_args()
-
-    app = PlannerGUI(profile_mode=args.profile)
+    try:
+        runtime_config = load_runtime_config()
+    except Exception:
+        runtime_config = dict(DEFAULT_RUNTIME_CONFIG)
+        runtime_config["live_bank_roi_norm_xyxy"] = tuple(DEFAULT_RUNTIME_CONFIG["live_bank_roi_norm_xyxy"])
+    auth_service = AuthService(base_url=str(runtime_config["auth_api_base_url"]))
+    try:
+        session = auth_service.restore_session()
+    except Exception:
+        session = None
+    app = PlannerGUI(profile_mode=args.profile, auth_service=auth_service, session=session)
     app.mainloop()
 
 

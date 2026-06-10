@@ -51,6 +51,378 @@ paths:
         "401":
           $ref: "#/components/responses/Error401"
 
+  /admin/activation_keys:
+    get:
+      tags: [Admin]
+      summary: List activation keys
+      description: Lists activation key records and account info for consumed keys. Raw activation keys are not available because only hashes are stored.
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: query
+          name: status
+          required: false
+          schema:
+            type: string
+            enum: [active, consumed, revoked, expired]
+      responses:
+        "200":
+          description: Activation key list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivationKeyListResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+
+  /admin/activation_keys/{key_id}:
+    delete:
+      tags: [Admin]
+      summary: Delete activation key
+      description: Deletes an activation key by database id.
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: key_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Activation key deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteActivationKeyResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "404":
+          description: Activation key not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      security:
+        - AdminSecret: []
+      responses:
+        "200":
+          description: User list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserListResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+
+  /admin/users/{user_id}:
+    get:
+      tags: [Admin]
+      summary: Get user
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: user_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: User record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    patch:
+      tags: [Admin]
+      summary: Patch user
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: user_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserPatchRequest" }
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserResponse" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: Email conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/devices:
+    get:
+      tags: [Admin]
+      summary: List devices
+      security:
+        - AdminSecret: []
+      responses:
+        "200":
+          description: Device list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceListResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+
+  /admin/devices/{device_id}:
+    get:
+      tags: [Admin]
+      summary: Get device
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: device_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Device record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Device not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    patch:
+      tags: [Admin]
+      summary: Patch device
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: device_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DevicePatchRequest" }
+      responses:
+        "200":
+          description: Updated device
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceResponse" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Device not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    delete:
+      tags: [Admin]
+      summary: Delete device
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: device_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Device deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteByIdResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Device not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/auth_sessions:
+    get:
+      tags: [Admin]
+      summary: List auth sessions
+      security:
+        - AdminSecret: []
+      responses:
+        "200":
+          description: Auth session list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSessionListResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+
+  /admin/auth_sessions/{session_id}:
+    get:
+      tags: [Admin]
+      summary: Get auth session
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Auth session record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSessionResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Auth session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    patch:
+      tags: [Admin]
+      summary: Patch auth session
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthSessionPatchRequest" }
+      responses:
+        "200":
+          description: Updated auth session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSessionResponse" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Auth session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    delete:
+      tags: [Admin]
+      summary: Delete auth session
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Auth session deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteByIdResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: Auth session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/licenses:
+    get:
+      tags: [Admin]
+      summary: List licenses
+      security:
+        - AdminSecret: []
+      responses:
+        "200":
+          description: License list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LicenseListResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+
+  /admin/licenses/{license_id}:
+    get:
+      tags: [Admin]
+      summary: Get license
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: license_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: License record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LicenseResponse" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: License not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    patch:
+      tags: [Admin]
+      summary: Patch license
+      security:
+        - AdminSecret: []
+      parameters:
+        - in: path
+          name: license_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LicensePatchRequest" }
+      responses:
+        "200":
+          description: Updated license
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LicenseResponse" }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404":
+          description: License not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
   /auth/register:
     post:
       tags: [Auth]
@@ -226,6 +598,16 @@ components:
           minimum: 1
           maximum: 20
           default: 1
+        created_for_email:
+          type: string
+          format: email
+          nullable: true
+        admin_notes:
+          type: string
+          nullable: true
+        product_code:
+          type: string
+          example: BLOCK_BLAST_SOLVER
 
     AddKeySingleResponse:
       type: object
@@ -249,6 +631,241 @@ components:
           type: array
           items:
             type: string
+
+    ActivationKeyConsumedBy:
+      type: object
+      required: [id, email, role, is_active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          example: user
+        is_active:
+          type: boolean
+
+    ActivationKeyRecord:
+      type: object
+      required: [id, key_hash_prefix, status, product_code, created_at, consumed_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        key_hash_prefix:
+          type: string
+          description: First 12 characters of the stored hash for identification only.
+          example: a1b2c3d4e5f6
+        status:
+          type: string
+          enum: [active, consumed, revoked, expired]
+        product_code:
+          type: string
+          example: BLOCK_BLAST_SOLVER
+        created_for_email:
+          type: string
+          format: email
+          nullable: true
+        admin_notes:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        consumed_at:
+          type: string
+          format: date-time
+          nullable: true
+        consumed_by:
+          nullable: true
+          oneOf:
+            - $ref: "#/components/schemas/ActivationKeyConsumedBy"
+
+    ActivationKeyListResponse:
+      type: object
+      required: [ok, activation_keys]
+      properties:
+        ok:
+          type: boolean
+          example: true
+        activation_keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ActivationKeyRecord"
+
+    DeleteActivationKeyResponse:
+      type: object
+      required: [ok, message, id]
+      properties:
+        ok:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: Activation key deleted.
+        id:
+          type: string
+          format: uuid
+
+    UserRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        is_active: { type: boolean }
+        role: { type: string, enum: [user, admin] }
+        admin_notes: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        last_login_at: { type: string, format: date-time, nullable: true }
+
+    UserResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        user: { $ref: "#/components/schemas/UserRecord" }
+
+    UserListResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        users:
+          type: array
+          items: { $ref: "#/components/schemas/UserRecord" }
+
+    UserPatchRequest:
+      type: object
+      properties:
+        email: { type: string, format: email }
+        is_active: { type: boolean }
+        role: { type: string, enum: [user, admin] }
+        admin_notes: { type: string, nullable: true }
+
+    DeviceRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        user_email: { type: string, format: email, nullable: true }
+        device_label: { type: string, nullable: true }
+        is_revoked: { type: boolean }
+        revoked_reason: { type: string, nullable: true }
+        admin_notes: { type: string, nullable: true }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DeviceResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        device: { $ref: "#/components/schemas/DeviceRecord" }
+
+    DeviceListResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        devices:
+          type: array
+          items: { $ref: "#/components/schemas/DeviceRecord" }
+
+    DevicePatchRequest:
+      type: object
+      properties:
+        device_label: { type: string, nullable: true }
+        is_revoked: { type: boolean }
+        revoked_reason: { type: string, nullable: true }
+        admin_notes: { type: string, nullable: true }
+
+    AuthSessionRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        user_email: { type: string, format: email, nullable: true }
+        device_id: { type: string, format: uuid }
+        status: { type: string, enum: [active, expired, revoked] }
+        ip_address: { type: string, nullable: true }
+        issued_at: { type: string, format: date-time }
+        lease_expires_at: { type: string, format: date-time }
+        last_heartbeat_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        revoke_reason: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AuthSessionResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        auth_session: { $ref: "#/components/schemas/AuthSessionRecord" }
+
+    AuthSessionListResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        auth_sessions:
+          type: array
+          items: { $ref: "#/components/schemas/AuthSessionRecord" }
+
+    AuthSessionPatchRequest:
+      type: object
+      properties:
+        status: { type: string, enum: [active, expired, revoked] }
+        lease_expires_at: { type: string, format: date-time }
+        revoke_reason: { type: string, nullable: true }
+
+    LicenseRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        user_email: { type: string, format: email, nullable: true }
+        product_code: { type: string }
+        status: { type: string, enum: [active, suspended, cancelled, expired] }
+        max_devices: { type: integer }
+        admin_notes: { type: string, nullable: true }
+        starts_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    LicenseResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        license: { $ref: "#/components/schemas/LicenseRecord" }
+
+    LicenseListResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        licenses:
+          type: array
+          items: { $ref: "#/components/schemas/LicenseRecord" }
+
+    LicensePatchRequest:
+      type: object
+      properties:
+        status: { type: string, enum: [active, suspended, cancelled, expired] }
+        max_devices: { type: integer, minimum: 1 }
+        expires_at: { type: string, format: date-time, nullable: true }
+        admin_notes: { type: string, nullable: true }
+
+    DeleteByIdResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        message: { type: string }
+        id: { type: string, format: uuid }
 
     RegisterRequest:
       type: object

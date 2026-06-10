@@ -16,7 +16,7 @@ This document explains how a computer agent learns to play Block Blast — not b
 | `pieces.py` | Every piece shape the game can give you |
 | `game.py` | Game loop, scoring, streak logic |
 | `model.py` | The AI agent — searches moves, scores board states |
-| `test.py` | Runs the agent through full games and records results |
+| `client/tools/test.py` | Runs the agent through full games and records results |
 | `stream_capture.py` | Window-located live capture loop (mss + title lookup) |
 | `piece_bank_detector.py` | Classical CV detector for 3-slot piece bank -> 5x5 matrices |
 | `live_cv_bridge.py` | Capture + detect + heuristic planning orchestration |
@@ -32,13 +32,13 @@ Recommended Python: `3.11` or `3.12`.
 cd /path/to/blockblast
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r client/requirements.txt
 ```
 
 Run the GUI:
 
 ```bash
-python round_planner_gui.py
+python -m client.planner.round_planner_gui
 ```
 
 ---
@@ -47,7 +47,7 @@ python round_planner_gui.py
 
 Machine-specific live-CV settings are now in:
 
-`runtime_config.json`
+`client/config/runtime_config.json`
 
 Default shape:
 
@@ -76,7 +76,7 @@ If someone else runs this project, they should edit only this file for:
 Before first live run on a new machine, verify ROI splitting with:
 
 ```bash
-python live_roi_debug.py --title "Movie Recording" --roi "0.0633,0.6945,0.9221,0.8135"
+python -m client.tools.live_roi_debug --title "Movie Recording" --roi "0.0633,0.6945,0.9221,0.8135"
 ```
 
 Expected result:

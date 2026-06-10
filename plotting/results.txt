@@ -1,0 +1,201 @@
+=== VARY N (M=200, K=1000) ===
+--- N=1000 ---
+HRSLinearSearch N=1000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 1000
+ - testing  size       : 200
+ - training time       : 0.001361 seconds
+ - classification time : 0.443941 seconds
+HRSBinarySearch N=1000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 1000
+ - testing  size       : 200
+ - training time       : 0.012101 seconds
+ - classification time : 0.326743 seconds
+--- N=2000 ---
+HRSLinearSearch N=2000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 2000
+ - testing  size       : 200
+ - training time       : 0.002497 seconds
+ - classification time : 0.873591 seconds
+HRSBinarySearch N=2000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 2000
+ - testing  size       : 200
+ - training time       : 0.024762 seconds
+ - classification time : 0.375616 seconds
+--- N=3000 ---
+HRSLinearSearch N=3000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 3000
+ - testing  size       : 200
+ - training time       : 0.003522 seconds
+ - classification time : 1.32002 seconds
+HRSBinarySearch N=3000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 3000
+ - testing  size       : 200
+ - training time       : 0.0411 seconds
+ - classification time : 0.390809 seconds
+--- N=4000 ---
+HRSLinearSearch N=4000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 4000
+ - testing  size       : 200
+ - training time       : 0.004882 seconds
+ - classification time : 1.73056 seconds
+HRSBinarySearch N=4000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 4000
+ - testing  size       : 200
+ - training time       : 0.054245 seconds
+ - classification time : 0.401941 seconds
+--- N=5000 ---
+HRSLinearSearch N=5000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 5000
+ - testing  size       : 200
+ - training time       : 0.005844 seconds
+ - classification time : 2.17198 seconds
+HRSBinarySearch N=5000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 5000
+ - testing  size       : 200
+ - training time       : 0.071439 seconds
+ - classification time : 0.407037 seconds
+--- N=6000 ---
+HRSLinearSearch N=6000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.007361 seconds
+ - classification time : 2.64548 seconds
+HRSBinarySearch N=6000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.089766 seconds
+ - classification time : 0.412692 seconds
+=== VARY M (N=6000, K=1000) ===
+--- M=20 ---
+HRSLinearSearch N=6000 M=20
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 20
+ - training time       : 0.007133 seconds
+ - classification time : 0.261233 seconds
+HRSBinarySearch N=6000 M=20 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 20
+ - training time       : 0.089201 seconds
+ - classification time : 0.042005 seconds
+--- M=40 ---
+HRSLinearSearch N=6000 M=40
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 40
+ - training time       : 0.007116 seconds
+ - classification time : 0.527958 seconds
+HRSBinarySearch N=6000 M=40 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 40
+ - training time       : 0.088698 seconds
+ - classification time : 0.082529 seconds
+--- M=80 ---
+HRSLinearSearch N=6000 M=80
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 80
+ - training time       : 0.007924 seconds
+ - classification time : 1.05521 seconds
+HRSBinarySearch N=6000 M=80 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 80
+ - training time       : 0.092871 seconds
+ - classification time : 0.164907 seconds
+--- M=120 ---
+HRSLinearSearch N=6000 M=120
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 120
+ - training time       : 0.007375 seconds
+ - classification time : 1.57317 seconds
+HRSBinarySearch N=6000 M=120 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 120
+ - training time       : 0.087689 seconds
+ - classification time : 0.253591 seconds
+--- M=160 ---
+HRSLinearSearch N=6000 M=160
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 160
+ - training time       : 0.007436 seconds
+ - classification time : 2.1139 seconds
+HRSBinarySearch N=6000 M=160 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 160
+ - training time       : 0.090181 seconds
+ - classification time : 0.368351 seconds
+--- M=200 ---
+HRSLinearSearch N=6000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.008051 seconds
+ - classification time : 2.6221 seconds
+HRSBinarySearch N=6000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.092749 seconds
+ - classification time : 0.419833 seconds
+=== VARY K (N=6000, M=200) ===
+--- K=1 ---
+HRSBinarySearch N=6000 M=200 K=1
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.089028 seconds
+ - classification time : 0.008803 seconds
+--- K=10 ---
+HRSBinarySearch N=6000 M=200 K=10
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.087746 seconds
+ - classification time : 0.017461 seconds
+--- K=100 ---
+HRSBinarySearch N=6000 M=200 K=100
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.088558 seconds
+ - classification time : 0.047632 seconds
+--- K=1000 ---
+HRSBinarySearch N=6000 M=200 K=1000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.093512 seconds
+ - classification time : 0.413744 seconds
+--- K=10000 ---
+HRSBinarySearch N=6000 M=200 K=10000
+Evaluating HRSBinarySearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.089603 seconds
+ - classification time : 2.5211 seconds
+=== LINEAR REFERENCE (N=6000, M=200) ===
+HRSLinearSearch N=6000 M=200
+Evaluating HRSLinearSearch...
+ - training size       : 6000
+ - testing  size       : 200
+ - training time       : 0.007515 seconds
+ - classification time : 2.64431 seconds
