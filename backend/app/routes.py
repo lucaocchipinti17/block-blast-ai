@@ -25,6 +25,7 @@ from .models import (
     LoginAudit,
     TrialActivation,
     User,
+    WebSession,
     WebsiteEvent,
     utcnow,
 )
@@ -113,9 +114,11 @@ def _required_fields(data: dict[str, Any], *names: str) -> tuple[bool, list[str]
 def _admin_authorized() -> bool:
     provided = request.headers.get("X-Admin-Secret", "")
     expected = str(current_app.config["ADMIN_API_SECRET"])
-    if not provided or not expected:
-        return False
-    return hmac.compare_digest(provided, expected)
+    if provided and expected and hmac.compare_digest(provided, expected):
+        return True
+
+    user = _current_web_user()
+    return bool(user is not None and user.is_active and user.role == "admin")
 
 
 def _bearer_token() -> str:
@@ -170,6 +173,75 @@ def _trial_duration_delta() -> timedelta:
     return timedelta(minutes=_config_int("TRIAL_DURATION_MINUTES", 30, minimum=1))
 
 
+def _web_session_delta() -> timedelta:
+    return timedelta(hours=_config_int("WEB_SESSION_TTL_HOURS", 72, minimum=1))
+
+
+def _issue_web_session(user: User, now: datetime | None = None) -> tuple[WebSession, str]:
+    now = now or utcnow()
+    raw_token = f"bbw_{secrets.token_urlsafe(32)}"
+    session = WebSession(
+        user_id=user.id,
+        token_jti=_hash_session_token(raw_token),
+        status="active",
+        ip_address=_client_ip(),
+        user_agent=request.headers.get("User-Agent", "")[:255],
+        issued_at=now,
+        expires_at=now + _web_session_delta(),
+    )
+    db.session.add(session)
+    user.last_login_at = now
+    return session, raw_token
+
+
+def _web_session_payload(session: WebSession, raw_token: str | None = None) -> dict[str, Any]:
+    payload = {
+        "ok": True,
+        "session": {
+            "id": session.id,
+            "expires_at": _iso_or_none(session.expires_at),
+        },
+        "user": _user_payload(session.user),
+    }
+    if raw_token is not None:
+        payload["access_token"] = raw_token
+        payload["token_type"] = "bearer"
+    return payload
+
+
+def _current_web_session() -> WebSession | None:
+    token = _bearer_token()
+    if not token:
+        return None
+
+    now = utcnow()
+    session = WebSession.query.filter_by(token_jti=_hash_session_token(token), status="active").first()
+    if session is None:
+        return None
+
+    if _as_aware_utc(session.expires_at) <= now:
+        session.status = "expired"
+        session.revoke_reason = session.revoke_reason or "expired"
+        db.session.commit()
+        return None
+
+    return session
+
+
+def _current_web_user() -> User | None:
+    session = _current_web_session()
+    if session is None:
+        return None
+    return session.user
+
+
+def _require_web_user() -> User | tuple:
+    user = _current_web_user()
+    if user is None or not user.is_active:
+        return _json_error("Authentication required.", 401)
+    return user
+
+
 def _active_license_for_user(user_id: str) -> License | None:
     _expire_stale_entitlements()
     licenses = (
@@ -181,6 +253,224 @@ def _active_license_for_user(user_id: str) -> License | None:
         if _license_is_active(lic):
             return lic
     return None
+
+
+def _stripe_value(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _stripe_metadata(obj: Any) -> dict[str, Any]:
+    metadata = _stripe_value(obj, "metadata", {}) or {}
+    if isinstance(metadata, dict):
+        return dict(metadata)
+    try:
+        return dict(metadata)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _stripe_success_url() -> str:
+    url = str(current_app.config.get("STRIPE_SUCCESS_URL", "")).strip()
+    if "{CHECKOUT_SESSION_ID}" in url:
+        return url
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}session_id={{CHECKOUT_SESSION_ID}}"
+
+
+def _create_stripe_checkout_session(
+    *,
+    checkout: CheckoutSession,
+    user: User,
+    product_code: str,
+) -> Any:
+    stripe_secret_key = str(current_app.config.get("STRIPE_SECRET_KEY", "")).strip()
+    if not stripe_secret_key:
+        raise RuntimeError("Stripe is not configured. Set STRIPE_SECRET_KEY before creating paid checkouts.")
+
+    import stripe
+
+    stripe.api_key = stripe_secret_key
+    currency = checkout.currency.lower()
+    metadata = {
+        "checkout_session_id": checkout.id,
+        "user_id": user.id,
+        "license_type": checkout.license_type,
+        "product_code": product_code,
+    }
+    return stripe.checkout.Session.create(
+        mode="payment",
+        client_reference_id=checkout.id,
+        customer_email=user.email,
+        success_url=_stripe_success_url(),
+        cancel_url=str(current_app.config.get("STRIPE_CANCEL_URL", "")).strip(),
+        line_items=[
+            {
+                "price_data": {
+                    "currency": currency,
+                    "product_data": {
+                        "name": str(current_app.config.get("STRIPE_PRODUCT_NAME", "Block Blast Solver License")),
+                        "metadata": {"product_code": product_code},
+                    },
+                    "unit_amount": checkout.amount_cents,
+                },
+                "quantity": 1,
+            }
+        ],
+        metadata=metadata,
+        payment_intent_data={"metadata": metadata},
+    )
+
+
+def _construct_stripe_event(payload: bytes, sig_header: str) -> Any:
+    endpoint_secret = str(current_app.config.get("STRIPE_WEBHOOK_SECRET", "")).strip()
+    if not endpoint_secret:
+        raise RuntimeError("Stripe webhook secret is not configured.")
+
+    import stripe
+
+    return stripe.Webhook.construct_event(payload, sig_header, endpoint_secret)
+
+
+def _find_checkout_for_stripe_session(stripe_session: Any) -> CheckoutSession | None:
+    metadata = _stripe_metadata(stripe_session)
+    checkout_id = str(metadata.get("checkout_session_id", "")).strip()
+    stripe_session_id = str(_stripe_value(stripe_session, "id", "")).strip()
+
+    query = CheckoutSession.query
+    if checkout_id:
+        checkout = query.filter_by(id=checkout_id).with_for_update().first()
+        if checkout is not None:
+            return checkout
+
+    if stripe_session_id:
+        return query.filter_by(payment_reference=stripe_session_id).with_for_update().first()
+    return None
+
+
+def _complete_stripe_checkout(stripe_session: Any) -> CheckoutSession | None:
+    checkout = _find_checkout_for_stripe_session(stripe_session)
+    if checkout is None:
+        return None
+
+    stripe_session_id = str(_stripe_value(stripe_session, "id", checkout.payment_reference or "")).strip()
+    amount_total = _stripe_value(stripe_session, "amount_total")
+    currency = str(_stripe_value(stripe_session, "currency", checkout.currency) or checkout.currency).upper()
+    now = utcnow()
+
+    if stripe_session_id:
+        checkout.payment_reference = stripe_session_id
+    if isinstance(amount_total, int) and amount_total >= 0:
+        checkout.amount_cents = amount_total
+    checkout.currency = currency
+
+    if checkout.status == "completed" and checkout.license_id:
+        return checkout
+
+    user = User.query.get(checkout.user_id) if checkout.user_id else None
+    if user is None:
+        checkout.status = "failed"
+        db.session.add(
+            WebsiteEvent(
+                event_type="checkout",
+                path="/webhooks/stripe",
+                user_id=None,
+                metadata_json=_safe_metadata(
+                    {
+                        "payment_provider": "stripe",
+                        "checkout_session_id": checkout.id,
+                        "stripe_session_id": stripe_session_id,
+                        "status": "failed",
+                        "reason": "user_not_found",
+                    }
+                ),
+                ip_address=_client_ip(),
+                user_agent=request.headers.get("User-Agent", "")[:255],
+            )
+        )
+        return checkout
+
+    existing_license = None
+    if stripe_session_id:
+        existing_license = License.query.filter_by(
+            user_id=user.id,
+            payment_provider="stripe",
+            payment_reference=stripe_session_id,
+        ).first()
+
+    if existing_license is None:
+        existing_license = License(
+            user_id=user.id,
+            product_code=str(_stripe_metadata(stripe_session).get("product_code", "BLOCK_BLAST_SOLVER")).strip()
+            or "BLOCK_BLAST_SOLVER",
+            license_type="paid",
+            status="active",
+            max_devices=1,
+            payment_provider="stripe",
+            payment_reference=stripe_session_id or checkout.payment_reference,
+            amount_cents=checkout.amount_cents,
+            currency=currency,
+            starts_at=now,
+            admin_notes=f"Granted by Stripe checkout {stripe_session_id or checkout.id}",
+        )
+        db.session.add(existing_license)
+        db.session.flush()
+
+    checkout.status = "completed"
+    checkout.license_id = existing_license.id
+    db.session.add(
+        WebsiteEvent(
+            event_type="checkout",
+            path="/webhooks/stripe",
+            user_id=user.id,
+            metadata_json=_safe_metadata(
+                {
+                    "payment_provider": "stripe",
+                    "checkout_session_id": checkout.id,
+                    "stripe_session_id": stripe_session_id,
+                    "status": "completed",
+                    "license_id": existing_license.id,
+                    "amount_cents": checkout.amount_cents,
+                }
+            ),
+            ip_address=_client_ip(),
+            user_agent=request.headers.get("User-Agent", "")[:255],
+        )
+    )
+    return checkout
+
+
+def _mark_stripe_checkout_status(stripe_session: Any, status: str, reason: str) -> CheckoutSession | None:
+    checkout = _find_checkout_for_stripe_session(stripe_session)
+    if checkout is None:
+        return None
+
+    stripe_session_id = str(_stripe_value(stripe_session, "id", checkout.payment_reference or "")).strip()
+    if stripe_session_id:
+        checkout.payment_reference = stripe_session_id
+    if checkout.status != "completed":
+        checkout.status = status
+
+    db.session.add(
+        WebsiteEvent(
+            event_type="checkout",
+            path="/webhooks/stripe",
+            user_id=checkout.user_id,
+            metadata_json=_safe_metadata(
+                {
+                    "payment_provider": "stripe",
+                    "checkout_session_id": checkout.id,
+                    "stripe_session_id": stripe_session_id,
+                    "status": status,
+                    "reason": reason,
+                }
+            ),
+            ip_address=_client_ip(),
+            user_agent=request.headers.get("User-Agent", "")[:255],
+        )
+    )
+    return checkout
 
 
 def _issue_session(user: User, device: Device, now: datetime | None = None) -> tuple[AuthSession, str]:
@@ -267,6 +557,7 @@ def _user_payload(user: User) -> dict[str, Any]:
         "id": user.id,
         "email": user.email,
         "is_active": user.is_active,
+        "email_confirmed": user.email_confirmed,
         "role": user.role,
         "admin_notes": user.admin_notes,
         "created_at": _iso_or_none(user.created_at),
@@ -379,6 +670,7 @@ def _trial_activation_payload(trial: TrialActivation) -> dict[str, Any]:
 def _checkout_session_payload(checkout: CheckoutSession) -> dict[str, Any]:
     return {
         "id": checkout.id,
+        "user_id": checkout.user_id,
         "email": checkout.email,
         "license_type": checkout.license_type,
         "payment_provider": checkout.payment_provider,
@@ -386,6 +678,7 @@ def _checkout_session_payload(checkout: CheckoutSession) -> dict[str, Any]:
         "status": checkout.status,
         "amount_cents": checkout.amount_cents,
         "currency": checkout.currency,
+        "license_id": checkout.license_id,
         "activation_key_id": checkout.activation_key_id,
         "created_at": _iso_or_none(checkout.created_at),
         "updated_at": _iso_or_none(checkout.updated_at),
@@ -468,6 +761,104 @@ def docs() -> Response:
 </html>
 """.strip()
     return Response(html, mimetype="text/html")
+
+
+@api_bp.post("/web/auth/login")
+def web_login() -> tuple:
+    """
+    Browser login for the React frontend.
+
+    If a non-admin email does not exist yet, this creates a normal user account
+    after the frontend confirms the email address. Production email-link
+    verification can be layered onto this contract later.
+    """
+    data = _get_json()
+    ok, missing = _required_fields(data, "email", "password")
+    if not ok:
+        return _json_error(f"Missing required fields: {', '.join(missing)}", 400)
+
+    email = str(data["email"]).strip().lower()
+    password = str(data["password"])
+    confirm_email = str(data.get("confirm_email", "")).strip().lower()
+
+    if not email:
+        return _json_error("email cannot be empty.", 400)
+
+    user = User.query.filter_by(email=email).first()
+    if user is None:
+        if email == "admin":
+            return _json_error("Admin account has not been bootstrapped.", 401)
+        if confirm_email != email:
+            return _json_error("Email confirmation must match.", 400)
+        if len(password) < 8:
+            return _json_error("Password must be at least 8 characters.", 400)
+        user = User(
+            email=email,
+            password_hash=generate_password_hash(password),
+            role="user",
+            is_active=True,
+            email_confirmed=True,
+        )
+        db.session.add(user)
+        db.session.flush()
+        _audit(event="web_register", success=True, email=email, user_id=user.id)
+    else:
+        if not user.is_active or not check_password_hash(user.password_hash, password):
+            _audit(event="web_login", success=False, email=email, user_id=user.id, reason="invalid_credentials")
+            db.session.commit()
+            return _json_error("Invalid email or password.", 401)
+        if not user.email_confirmed:
+            if confirm_email != email:
+                _audit(event="web_login", success=False, email=email, user_id=user.id, reason="email_unconfirmed")
+                db.session.commit()
+                return _json_error("Email confirmation must match.", 400)
+            user.email_confirmed = True
+        _audit(event="web_login", success=True, email=email, user_id=user.id)
+
+    session, raw_token = _issue_web_session(user)
+    db.session.commit()
+    return jsonify(_web_session_payload(session, raw_token)), 200
+
+
+@api_bp.get("/web/auth/me")
+def web_me() -> tuple:
+    session = _current_web_session()
+    if session is None or session.user is None or not session.user.is_active:
+        return _json_error("Authentication required.", 401)
+    return jsonify(_web_session_payload(session)), 200
+
+
+@api_bp.get("/web/licenses")
+def web_licenses() -> tuple:
+    auth_user = _require_web_user()
+    if not isinstance(auth_user, User):
+        return auth_user
+
+    _expire_stale_entitlements()
+    db.session.commit()
+    licenses = License.query.filter_by(user_id=auth_user.id).order_by(License.created_at.desc()).all()
+    checkouts = CheckoutSession.query.filter_by(user_id=auth_user.id).order_by(CheckoutSession.created_at.desc()).all()
+    return (
+        jsonify(
+            {
+                "ok": True,
+                "licenses": [_license_payload(license_row) for license_row in licenses],
+                "checkout_sessions": [_checkout_session_payload(checkout) for checkout in checkouts],
+            }
+        ),
+        200,
+    )
+
+
+@api_bp.post("/web/auth/logout")
+def web_logout() -> tuple:
+    session = _current_web_session()
+    if session is not None:
+        session.status = "revoked"
+        session.revoked_at = utcnow()
+        session.revoke_reason = "web_logout"
+        db.session.commit()
+    return jsonify({"ok": True, "message": "Logged out."}), 200
 
 
 @api_bp.post("/admin/add_key")
@@ -921,10 +1312,12 @@ def track_event() -> tuple:
     if event_type not in EVENT_TYPES:
         return _json_error(f"event_type must be one of: {', '.join(sorted(EVENT_TYPES))}", 400)
 
+    user = _current_web_user()
     event = WebsiteEvent(
         event_type=event_type,
         path=str(data.get("path", "")).strip()[:512] or None,
         anonymous_id=str(data.get("anonymous_id", "")).strip()[:120] or None,
+        user_id=user.id if user is not None else None,
         metadata_json=_safe_metadata(data.get("metadata")),
         ip_address=_client_ip(),
         user_agent=request.headers.get("User-Agent", "")[:255],
@@ -937,12 +1330,16 @@ def track_event() -> tuple:
 @api_bp.post("/checkout/create")
 def create_checkout() -> tuple:
     """
-    MVP checkout anchor.
+    Create a checkout intent.
 
-    In production, Stripe/PayPal/crypto webhooks should mark the checkout as
-    completed and only then create an activation key. For local launch testing,
-    this endpoint records the requested provider and returns a paid key.
+    Paid licenses use Stripe-hosted Checkout and remain pending until a signed
+    Stripe webhook confirms payment. Free-trial records stay local because the
+    trial clock starts only when the macOS app binds an HWID.
     """
+    auth_user = _require_web_user()
+    if not isinstance(auth_user, User):
+        return auth_user
+
     data = _get_json()
     payment_provider = str(data.get("payment_provider", "")).strip().lower()
     if payment_provider not in PAYMENT_PROVIDERS:
@@ -954,35 +1351,24 @@ def create_checkout() -> tuple:
     if license_type not in {"paid", "trial"}:
         return _json_error("license_type must be paid or trial.", 400)
 
-    email = str(data.get("email", "")).strip().lower() or None
+    if license_type == "paid" and payment_provider != "stripe":
+        return _json_error("Only Stripe checkout is enabled for paid licenses right now.", 501)
+
+    email = auth_user.email
     product_code = str(data.get("product_code", "BLOCK_BLAST_SOLVER")).strip() or "BLOCK_BLAST_SOLVER"
     currency = str(current_app.config["LICENSE_CURRENCY"]).strip().upper() or "USD"
     amount_cents = _config_int("LICENSE_PRICE_CENTS", 2000, minimum=0) if license_type == "paid" else 0
-    payment_reference = str(data.get("payment_reference", "")).strip() or f"mvp_{secrets.token_hex(8)}"
-
-    raw_key = None
-    key_row = None
-    if license_type == "paid":
-        raw_key, key_hash = _new_activation_key()
-        key_row = ActivationKey(
-            key_hash=key_hash,
-            status="active",
-            product_code=product_code,
-            created_for_email=email,
-            admin_notes=f"MVP checkout via {payment_provider}",
-        )
-        db.session.add(key_row)
-        db.session.flush()
+    payment_reference = str(data.get("payment_reference", "")).strip() or None
 
     checkout = CheckoutSession(
+        user_id=auth_user.id,
         email=email,
         license_type=license_type,
         payment_provider=payment_provider,
         payment_reference=payment_reference,
-        status="completed",
+        status="pending" if license_type == "paid" else "completed",
         amount_cents=amount_cents,
         currency=currency,
-        activation_key_id=key_row.id if key_row is not None else None,
     )
     db.session.add(checkout)
     db.session.add(
@@ -990,37 +1376,133 @@ def create_checkout() -> tuple:
             event_type="checkout",
             path=str(data.get("path", "/dashboard/purchase")).strip()[:512] or None,
             anonymous_id=str(data.get("anonymous_id", "")).strip()[:120] or None,
+            user_id=auth_user.id,
             metadata_json=_safe_metadata(
                 {
                     "payment_provider": payment_provider,
                     "license_type": license_type,
                     "amount_cents": amount_cents,
+                    "status": checkout.status,
                 }
             ),
             ip_address=_client_ip(),
             user_agent=request.headers.get("User-Agent", "")[:255],
         )
     )
+    db.session.flush()
+
+    stripe_session = None
+    if license_type == "paid":
+        try:
+            stripe_session = _create_stripe_checkout_session(
+                checkout=checkout,
+                user=auth_user,
+                product_code=product_code,
+            )
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            return _json_error(str(exc), 502)
+
+        checkout.payment_reference = str(_stripe_value(stripe_session, "id", "")).strip() or None
+
     db.session.commit()
 
     response = {
         "ok": True,
         "checkout_session": _checkout_session_payload(checkout),
-        "message": "Checkout recorded.",
+        "message": "Checkout created.",
     }
-    if raw_key is not None:
-        response["activation_key"] = raw_key
-    else:
+    if stripe_session is not None:
+        response["stripe_session_id"] = _stripe_value(stripe_session, "id")
+        response["checkout_url"] = _stripe_value(stripe_session, "url")
+        response["message"] = "Redirect to Stripe Checkout to complete payment."
+    if license_type == "trial":
         response["message"] = "Trial checkout recorded. Start the trial from the macOS app so the HWID is bound."
     return jsonify(response), 201
 
 
+@api_bp.post("/webhooks/stripe")
+def stripe_webhook() -> tuple:
+    payload = request.get_data(cache=False)
+    sig_header = request.headers.get("Stripe-Signature", "")
+
+    try:
+        event = _construct_stripe_event(payload, sig_header)
+    except RuntimeError as exc:
+        return _json_error(str(exc), 503)
+    except ValueError:
+        return _json_error("Invalid Stripe webhook payload.", 400)
+    except Exception:  # noqa: BLE001
+        return _json_error("Invalid Stripe webhook signature.", 400)
+
+    event_type = str(_stripe_value(event, "type", "")).strip()
+    data = _stripe_value(event, "data", {}) or {}
+    stripe_session = _stripe_value(data, "object", {}) or {}
+
+    if event_type in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
+        payment_status = str(_stripe_value(stripe_session, "payment_status", "")).strip().lower()
+        if event_type == "checkout.session.completed" and payment_status != "paid":
+            _mark_stripe_checkout_status(stripe_session, "pending", "payment_not_paid")
+            db.session.commit()
+            return jsonify({"ok": True, "received": True, "status": "pending"}), 200
+
+        checkout = _complete_stripe_checkout(stripe_session)
+        db.session.commit()
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "received": True,
+                    "status": checkout.status if checkout is not None else "ignored",
+                    "checkout_session_id": checkout.id if checkout is not None else None,
+                    "license_id": checkout.license_id if checkout is not None else None,
+                }
+            ),
+            200,
+        )
+
+    if event_type == "checkout.session.async_payment_failed":
+        checkout = _mark_stripe_checkout_status(stripe_session, "failed", "async_payment_failed")
+        db.session.commit()
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "received": True,
+                    "status": checkout.status if checkout is not None else "ignored",
+                }
+            ),
+            200,
+        )
+
+    if event_type == "checkout.session.expired":
+        checkout = _mark_stripe_checkout_status(stripe_session, "cancelled", "checkout_expired")
+        db.session.commit()
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "received": True,
+                    "status": checkout.status if checkout is not None else "ignored",
+                }
+            ),
+            200,
+        )
+
+    return jsonify({"ok": True, "received": True, "ignored": event_type}), 200
+
+
 @api_bp.post("/downloads/macos")
 def record_macos_download() -> tuple:
+    auth_user = _require_web_user()
+    if not isinstance(auth_user, User):
+        return auth_user
+
     data = _get_json()
     event = DownloadEvent(
         platform="macos",
         version=str(data.get("version", "")).strip()[:40] or None,
+        user_id=auth_user.id,
         anonymous_id=str(data.get("anonymous_id", "")).strip()[:120] or None,
         ip_address=_client_ip(),
         user_agent=request.headers.get("User-Agent", "")[:255],
@@ -1031,6 +1513,7 @@ def record_macos_download() -> tuple:
             event_type="download",
             path=str(data.get("path", "/dashboard/download")).strip()[:512] or None,
             anonymous_id=event.anonymous_id,
+            user_id=auth_user.id,
             metadata_json=_safe_metadata({"platform": "macos", "version": event.version}),
             ip_address=event.ip_address,
             user_agent=event.user_agent,
@@ -1245,9 +1728,23 @@ def login() -> tuple:
 
     device = Device.query.filter_by(user_id=user.id, hwid_hash=hwid_hash, is_revoked=False).first()
     if device is None:
-        _audit(event="login", success=False, email=email, user_id=user.id, reason="hwid_not_allowed")
-        db.session.commit()
-        return _json_error("Invalid credentials or device.", 401)
+        allowed_devices = max(1, int(license_row.max_devices if license_row is not None else 1))
+        existing_devices = Device.query.filter_by(user_id=user.id, is_revoked=False).count()
+        if existing_devices >= allowed_devices:
+            _audit(event="login", success=False, email=email, user_id=user.id, reason="hwid_not_allowed")
+            db.session.commit()
+            return _json_error("Invalid credentials or device.", 401)
+
+        now = utcnow()
+        device = Device(
+            user_id=user.id,
+            hwid_hash=hwid_hash,
+            device_label=str(data.get("device_label", "")).strip() or None,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        db.session.add(device)
+        db.session.flush()
 
     now = utcnow()
     live_sessions = _active_live_sessions_for_user(user.id, now)

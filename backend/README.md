@@ -11,7 +11,8 @@ The backend currently focuses on:
 - opaque bearer session tokens with renewable heartbeat leases
 - single-machine session enforcement for one-device licenses
 - session heartbeat/validation/logout
-- MVP checkout records for Stripe, PayPal, and crypto purchase flows
+- Stripe Checkout session creation and signed webhook fulfillment for paid licenses
+- browser login sessions for the React frontend
 - website event and download metrics
 - admin metrics and CRUD inspection routes
 - internal login audit records
@@ -56,7 +57,13 @@ The backend currently focuses on:
 - `GET /admin/downloads`
 - `GET /admin/metrics`
 
-Requires:
+Requires either a logged-in admin browser bearer token:
+
+```text
+Authorization: Bearer <web_admin_token>
+```
+
+or the internal script/admin secret:
 
 ```text
 X-Admin-Secret: <ADMIN_API_SECRET>
@@ -75,6 +82,14 @@ Body:
 
 ### Auth
 
+Browser/frontend auth:
+
+- `POST /web/auth/login`
+- `GET /web/auth/me`
+- `POST /web/auth/logout`
+
+Packaged macOS client auth:
+
 - `POST /auth/register`
 - `POST /auth/register_trial`
 - `POST /auth/login`
@@ -86,6 +101,8 @@ Body:
 
 - `POST /events`
 - `POST /checkout/create`
+- `POST /webhooks/stripe`
+- `GET /web/licenses`
 - `POST /downloads/macos`
 
 ## Setup
@@ -110,6 +127,16 @@ Body:
    cp .env.example .env
    ```
 
+   Stripe local development requires:
+
+   ```text
+   STRIPE_SECRET_KEY=sk_test_...
+   STRIPE_WEBHOOK_SECRET=whsec_...
+   PUBLIC_FRONTEND_URL=http://127.0.0.1:5173
+   STRIPE_SUCCESS_URL=http://127.0.0.1:5173/dashboard/licenses?checkout=success&session_id={CHECKOUT_SESSION_ID}
+   STRIPE_CANCEL_URL=http://127.0.0.1:5173/dashboard/purchase?checkout=cancelled
+   ```
+
 4. Create a PostgreSQL database and set `DATABASE_URL` in `.env`.
 
    Example local URL:
@@ -118,13 +145,25 @@ Body:
    postgresql+psycopg://postgres:postgres@localhost:5432/blockblast_auth
    ```
 
-5. Create tables.
+5. Apply migrations.
 
    ```bash
-   flask --app app:create_app init-db
+   alembic upgrade head
    ```
 
-6. Run locally.
+6. Create or repair the built-in admin account.
+
+   ```bash
+   flask --app app:create_app bootstrap-admin
+   ```
+
+   Default local admin login:
+
+   ```text
+   admin / admin
+   ```
+
+7. Run locally.
 
    ```bash
    flask --app app:create_app run --no-debugger --no-reload
@@ -251,16 +290,16 @@ If database logging fails, the request still gets written to the JSONL file with
 - Activation keys are stored as peppered hashes; raw keys are only returned once.
 - HWIDs are stored as peppered hashes.
 - Session tokens are stored as peppered hashes.
+- Stripe webhook requests are verified with the configured `STRIPE_WEBHOOK_SECRET` before paid licenses are granted.
 - Do not ship default `.env` secrets to production.
 - Use HTTPS in production. The packaged client should never talk to this API over plain HTTP outside local development.
 
-## Deferred Until Website Phase
+## Deferred Until Production Hardening
 
-- browser dashboard auth/session routes
-- payment provider webhook integration
 - self-service HWID transfer
+- PayPal and crypto payment providers
+- real email-link confirmation
 - public license-log APIs
-- frontend `/dashboard` integration against the real backend
 
 
 ## Admin API Cheat Sheet

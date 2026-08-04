@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(255) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    email_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     role VARCHAR(20) NOT NULL DEFAULT 'user',
     admin_notes TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -69,6 +70,22 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     CONSTRAINT ck_auth_sessions_status CHECK (status IN ('active', 'expired', 'revoked'))
 );
 
+CREATE TABLE IF NOT EXISTS web_sessions (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_jti VARCHAR(64) NOT NULL UNIQUE,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    ip_address VARCHAR(64) NULL,
+    user_agent VARCHAR(255) NULL,
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ NULL,
+    revoke_reason VARCHAR(120) NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_web_sessions_status CHECK (status IN ('active', 'expired', 'revoked'))
+);
+
 CREATE TABLE IF NOT EXISTS activation_keys (
     id VARCHAR(36) PRIMARY KEY,
     key_hash VARCHAR(64) NOT NULL UNIQUE,
@@ -98,13 +115,15 @@ CREATE TABLE IF NOT EXISTS trial_activations (
 
 CREATE TABLE IF NOT EXISTS checkout_sessions (
     id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NULL REFERENCES users(id) ON DELETE SET NULL,
     email VARCHAR(255) NULL,
     license_type VARCHAR(20) NOT NULL DEFAULT 'paid',
     payment_provider VARCHAR(30) NOT NULL,
     payment_reference VARCHAR(120) NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'completed',
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
     amount_cents INTEGER NOT NULL DEFAULT 0,
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
+    license_id VARCHAR(36) NULL REFERENCES licenses(id) ON DELETE SET NULL,
     activation_key_id VARCHAR(36) NULL REFERENCES activation_keys(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -172,12 +191,18 @@ CREATE INDEX IF NOT EXISTS ix_licenses_payment_reference ON licenses(payment_ref
 CREATE INDEX IF NOT EXISTS ix_devices_user_revoked ON devices(user_id, is_revoked);
 CREATE INDEX IF NOT EXISTS ix_auth_sessions_user_status ON auth_sessions(user_id, status);
 CREATE INDEX IF NOT EXISTS ix_auth_sessions_device_status ON auth_sessions(device_id, status);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_user_id ON web_sessions(user_id);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_token_jti ON web_sessions(token_jti);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_user_status ON web_sessions(user_id, status);
+CREATE INDEX IF NOT EXISTS ix_web_sessions_expires_at ON web_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS ix_activation_keys_status ON activation_keys(status);
 CREATE INDEX IF NOT EXISTS ix_activation_keys_created_for_email ON activation_keys(created_for_email);
 CREATE INDEX IF NOT EXISTS ix_trial_activations_hwid_hash ON trial_activations(hwid_hash);
 CREATE INDEX IF NOT EXISTS ix_trial_activations_status ON trial_activations(status);
 CREATE INDEX IF NOT EXISTS ix_checkout_sessions_email ON checkout_sessions(email);
+CREATE INDEX IF NOT EXISTS ix_checkout_sessions_user_id ON checkout_sessions(user_id);
 CREATE INDEX IF NOT EXISTS ix_checkout_sessions_payment_reference ON checkout_sessions(payment_reference);
+CREATE INDEX IF NOT EXISTS ix_checkout_sessions_license_id ON checkout_sessions(license_id);
 CREATE INDEX IF NOT EXISTS ix_checkout_sessions_activation_key_id ON checkout_sessions(activation_key_id);
 CREATE INDEX IF NOT EXISTS ix_login_audit_user_time ON login_audit(user_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_login_audit_email_time ON login_audit(email, created_at);

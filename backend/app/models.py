@@ -19,6 +19,7 @@ class User(db.Model):
     email = db.Column(db.String(255), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    email_confirmed = db.Column(db.Boolean, nullable=False, default=False)
     role = db.Column(db.String(20), nullable=False, default="user")
     admin_notes = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
@@ -28,6 +29,7 @@ class User(db.Model):
     licenses = db.relationship("License", back_populates="user", cascade="all, delete-orphan")
     devices = db.relationship("Device", back_populates="user", cascade="all, delete-orphan")
     sessions = db.relationship("AuthSession", back_populates="user", cascade="all, delete-orphan")
+    web_sessions = db.relationship("WebSession", back_populates="user", cascade="all, delete-orphan")
     consumed_activation_keys = db.relationship(
         "ActivationKey",
         back_populates="consumed_by_user",
@@ -166,17 +168,49 @@ class AuthSession(db.Model):
     )
 
 
+class WebSession(db.Model):
+    __tablename__ = "web_sessions"
+
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id = db.Column(db.String(36), db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_jti = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    status = db.Column(db.String(20), nullable=False, default="active")
+    ip_address = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    issued_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    revoked_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    revoke_reason = db.Column(db.String(120), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    user = db.relationship("User", back_populates="web_sessions")
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'expired', 'revoked')", name="ck_web_sessions_status"),
+        Index("ix_web_sessions_user_status", "user_id", "status"),
+        Index("ix_web_sessions_expires_at", "expires_at"),
+    )
+
+
 class CheckoutSession(db.Model):
     __tablename__ = "checkout_sessions"
 
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id = db.Column(db.String(36), db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     email = db.Column(db.String(255), nullable=True, index=True)
     license_type = db.Column(db.String(20), nullable=False, default="paid")
     payment_provider = db.Column(db.String(30), nullable=False)
     payment_reference = db.Column(db.String(120), nullable=True, index=True)
-    status = db.Column(db.String(20), nullable=False, default="completed")
+    status = db.Column(db.String(20), nullable=False, default="pending")
     amount_cents = db.Column(db.Integer, nullable=False, default=0)
     currency = db.Column(db.String(3), nullable=False, default="USD")
+    license_id = db.Column(
+        db.String(36),
+        db.ForeignKey("licenses.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     activation_key_id = db.Column(
         db.String(36),
         db.ForeignKey("activation_keys.id", ondelete="SET NULL"),

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Ban, Clock, Download, Key, RefreshCw, Shield, Trash2, Users, Wifi } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { format } from 'date-fns';
-import { adminApi, getAdminSecret, setAdminSecret } from '@/lib/backendApi';
+import { adminApi } from '@/lib/backendApi';
 import { useAuth } from '@/lib/AuthContext';
 
 const metricLabels = {
@@ -25,6 +25,19 @@ const statusColors = {
   cancelled: 'text-muted-foreground',
 };
 
+const emptyAdminData = {
+  metrics: {},
+  users: [],
+  licenses: [],
+  devices: [],
+  sessions: [],
+  trials: [],
+  checkouts: [],
+  events: [],
+  downloads: [],
+  activationKeys: [],
+};
+
 function safeDate(value) {
   if (!value) {
     return '-';
@@ -38,8 +51,8 @@ function safeDate(value) {
 
 export default function Admin() {
   const { user } = useAuth();
-  const [secretInput, setSecretInput] = useState(getAdminSecret());
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(emptyAdminData);
+  const [sectionErrors, setSectionErrors] = useState({});
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [processing, setProcessing] = useState(null);
@@ -48,42 +61,45 @@ export default function Admin() {
     setError('');
     setIsLoading(true);
     try {
-      setAdminSecret(secretInput);
-      const [
-        metrics,
-        users,
-        licenses,
-        devices,
-        sessions,
-        trials,
-        events,
-        downloads,
-        activationKeys,
-      ] = await Promise.all([
-        adminApi.get('/admin/metrics'),
-        adminApi.get('/admin/users'),
-        adminApi.get('/admin/licenses'),
-        adminApi.get('/admin/devices'),
-        adminApi.get('/admin/auth_sessions'),
-        adminApi.get('/admin/trials'),
-        adminApi.get('/admin/events?limit=60'),
-        adminApi.get('/admin/downloads?limit=60'),
-        adminApi.get('/admin/activation_keys'),
-      ]);
+      const loaders = {
+        metrics: () => adminApi.get('/admin/metrics').then((result) => result.metrics),
+        users: () => adminApi.get('/admin/users').then((result) => result.users),
+        licenses: () => adminApi.get('/admin/licenses').then((result) => result.licenses),
+        devices: () => adminApi.get('/admin/devices').then((result) => result.devices),
+        sessions: () => adminApi.get('/admin/auth_sessions').then((result) => result.auth_sessions),
+        trials: () => adminApi.get('/admin/trials').then((result) => result.trials),
+        checkouts: () => adminApi.get('/admin/checkout_sessions').then((result) => result.checkout_sessions),
+        events: () => adminApi.get('/admin/events?limit=60').then((result) => result.events),
+        downloads: () => adminApi.get('/admin/downloads?limit=60').then((result) => result.downloads),
+        activationKeys: () => adminApi.get('/admin/activation_keys').then((result) => result.activation_keys),
+      };
 
-      setData({
-        metrics: metrics.metrics,
-        users: users.users,
-        licenses: licenses.licenses,
-        devices: devices.devices,
-        sessions: sessions.auth_sessions,
-        trials: trials.trials,
-        events: events.events,
-        downloads: downloads.downloads,
-        activationKeys: activationKeys.activation_keys,
-      });
+      const entries = await Promise.all(
+        Object.entries(loaders).map(async ([key, loader]) => {
+          try {
+            return [key, await loader(), null];
+          } catch (loadError) {
+            return [key, emptyAdminData[key], loadError.message || 'Failed to load'];
+          }
+        }),
+      );
+
+      const nextData = { ...emptyAdminData };
+      const nextErrors = {};
+      for (const [key, value, loadError] of entries) {
+        nextData[key] = value;
+        if (loadError) {
+          nextErrors[key] = loadError;
+        }
+      }
+
+      setData(nextData);
+      setSectionErrors(nextErrors);
+      if (Object.keys(nextErrors).length > 0) {
+        setError('Some admin sections failed to load. Available sections are still shown below.');
+      }
     } catch (loadError) {
-      setData(null);
+      setData(emptyAdminData);
       setError(loadError.message || 'Could not load admin data.');
     } finally {
       setIsLoading(false);
@@ -91,10 +107,10 @@ export default function Admin() {
   };
 
   useEffect(() => {
-    if (secretInput) {
+    if (user?.role === 'admin') {
       loadAdminData();
     }
-  }, []);
+  }, [user?.role]);
 
   const licensesByUser = useMemo(() => {
     const grouped = new Map();
@@ -173,39 +189,35 @@ export default function Admin() {
       </div>
 
       <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            loadAdminData();
-          }}
-          className="border border-carbon bg-carbon/20 p-4 flex flex-col md:flex-row gap-3 md:items-end"
-        >
-          <label className="flex-1">
-            <span className="block text-[10px] text-muted-foreground tracking-[0.2em] mb-2">ADMIN API SECRET</span>
-            <input
-              type="password"
-              value={secretInput}
-              onChange={(event) => setSecretInput(event.target.value)}
-              className="w-full bg-obsidian border border-carbon px-3 py-2 text-sm outline-none focus:border-signal"
-              placeholder="X-Admin-Secret"
-            />
-          </label>
+        <div className="border border-carbon bg-carbon/20 p-4 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+          <div>
+            <p className="text-[10px] text-muted-foreground tracking-[0.2em] mb-1">SIGNED IN AS</p>
+            <p className="text-xs text-foreground">{user.email}</p>
+          </div>
           <button
-            type="submit"
-            disabled={isLoading || !secretInput.trim()}
+            type="button"
+            onClick={loadAdminData}
+            disabled={isLoading}
             className="inline-flex items-center justify-center gap-2 border border-signal bg-signal/10 px-5 py-2 text-xs tracking-[0.2em] text-signal disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-            LOAD LIVE DATA
+            REFRESH LIVE DATA
           </button>
-        </form>
+        </div>
 
         {error && (
           <div className="border border-signal/40 bg-signal/10 px-4 py-3 text-xs text-signal">{error}</div>
         )}
 
-        {data && (
-          <>
+        {Object.keys(sectionErrors).length > 0 && (
+          <div className="border border-ember/40 bg-ember/10 px-4 py-3 text-[11px] text-ember space-y-1">
+            {Object.entries(sectionErrors).map(([section, message]) => (
+              <p key={section}>{section}: {message}</p>
+            ))}
+          </div>
+        )}
+
+        <>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {Object.entries(metricLabels).map(([key, label]) => (
                 <div key={key} className="border border-carbon bg-carbon/30 p-4">
@@ -350,6 +362,36 @@ export default function Admin() {
             </div>
 
             <section>
+              <p className="text-xs text-ember tracking-[0.3em] mb-4">// STRIPE CHECKOUTS</p>
+              <div className="border border-carbon divide-y divide-carbon max-h-80 overflow-y-auto">
+                {data.checkouts.length === 0 ? (
+                  <div className="p-5 text-xs text-muted-foreground">NO CHECKOUTS</div>
+                ) : (
+                  data.checkouts.slice(0, 30).map((checkout) => (
+                    <div key={checkout.id} className="flex items-start gap-4 px-5 py-3 hover:bg-carbon/10">
+                      <Key className={`w-3 h-3 mt-0.5 shrink-0 ${statusColors[checkout.status] || 'text-muted-foreground'}`} />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className={`text-[10px] font-bold tracking-wider uppercase ${statusColors[checkout.status] || 'text-muted-foreground'}`}>
+                            {checkout.status}
+                          </span>
+                          <span className="text-[10px] text-foreground">{checkout.email || 'unknown'}</span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {checkout.payment_provider} · ${(checkout.amount_cents / 100).toFixed(2)} {checkout.currency}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground mt-1">
+                          session {checkout.payment_reference || '-'} · license {checkout.license_id || '-'}
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-muted-foreground shrink-0">{safeDate(checkout.created_at)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            <section>
               <p className="text-xs text-ember tracking-[0.3em] mb-4">// RECENT WEBSITE EVENTS</p>
               <div className="border border-carbon divide-y divide-carbon max-h-96 overflow-y-auto">
                 {data.events.length === 0 ? (
@@ -374,7 +416,6 @@ export default function Admin() {
               </div>
             </section>
           </>
-        )}
       </div>
     </div>
   );

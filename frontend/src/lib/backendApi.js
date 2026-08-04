@@ -1,5 +1,5 @@
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:5000').replace(/\/$/, '');
-const ADMIN_SECRET_KEY = 'bb_admin_api_secret';
+const WEB_TOKEN_KEY = 'bb_web_access_token';
 const ANONYMOUS_ID_KEY = 'bb_anonymous_id';
 
 function getAnonymousId() {
@@ -11,20 +11,20 @@ function getAnonymousId() {
   return value;
 }
 
-export function getAdminSecret() {
-  return window.sessionStorage.getItem(ADMIN_SECRET_KEY) || '';
+export function getWebToken() {
+  return window.localStorage.getItem(WEB_TOKEN_KEY) || '';
 }
 
-export function setAdminSecret(secret) {
-  const clean = String(secret || '').trim();
+export function setWebToken(token) {
+  const clean = String(token || '').trim();
   if (clean) {
-    window.sessionStorage.setItem(ADMIN_SECRET_KEY, clean);
+    window.localStorage.setItem(WEB_TOKEN_KEY, clean);
   } else {
-    window.sessionStorage.removeItem(ADMIN_SECRET_KEY);
+    window.localStorage.removeItem(WEB_TOKEN_KEY);
   }
 }
 
-async function request(path, { method = 'GET', payload, adminSecret } = {}) {
+async function request(path, { method = 'GET', payload, authToken = getWebToken() } = {}) {
   const headers = { Accept: 'application/json' };
   let body;
 
@@ -33,8 +33,8 @@ async function request(path, { method = 'GET', payload, adminSecret } = {}) {
     body = JSON.stringify(payload);
   }
 
-  if (adminSecret) {
-    headers['X-Admin-Secret'] = adminSecret;
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
   }
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -65,6 +65,36 @@ export async function trackEvent(eventType, metadata = {}) {
   });
 }
 
+export async function webLogin({ email, confirmEmail, password }) {
+  const data = await request('/web/auth/login', {
+    method: 'POST',
+    authToken: '',
+    payload: {
+      email,
+      confirm_email: confirmEmail,
+      password,
+    },
+  });
+  setWebToken(data.access_token);
+  return data;
+}
+
+export async function webMe() {
+  return request('/web/auth/me');
+}
+
+export async function webLicenses() {
+  return request('/web/licenses');
+}
+
+export async function webLogout() {
+  try {
+    return await request('/web/auth/logout', { method: 'POST' });
+  } finally {
+    setWebToken('');
+  }
+}
+
 export async function createCheckout({ paymentProvider, licenseType, email }) {
   return request('/checkout/create', {
     method: 'POST',
@@ -91,13 +121,12 @@ export async function recordMacDownload(version = 'latest') {
 
 export const adminApi = {
   get(path) {
-    return request(path, { adminSecret: getAdminSecret() });
+    return request(path);
   },
   patch(path, payload) {
-    return request(path, { method: 'PATCH', payload, adminSecret: getAdminSecret() });
+    return request(path, { method: 'PATCH', payload });
   },
   delete(path) {
-    return request(path, { method: 'DELETE', adminSecret: getAdminSecret() });
+    return request(path, { method: 'DELETE' });
   },
 };
-

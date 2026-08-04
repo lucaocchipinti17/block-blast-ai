@@ -1,22 +1,11 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { createCheckout, recordMacDownload } from '@/lib/backendApi';
+import { createCheckout, getWebToken, recordMacDownload, webLicenses, webLogin, webLogout, webMe } from '@/lib/backendApi';
 
 const AuthContext = createContext(null);
 
 const STORAGE_KEYS = {
-  session: 'bb_demo_session_v2',
-  data: 'bb_demo_data_v2',
+  data: 'bb_dashboard_data_v3',
 };
-
-const DEMO_USER = {
-  id: 'user-admin',
-  username: 'admin',
-  email: 'admin',
-  full_name: 'Administrator',
-  role: 'admin',
-};
-
-const DASHBOARD_PASSWORD = import.meta.env.VITE_DASHBOARD_PASSWORD || 'admin';
 
 function createId(prefix) {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -27,35 +16,10 @@ function createId(prefix) {
 }
 
 function createSeedData() {
-  const now = new Date().toISOString();
-
   return {
-    users: [DEMO_USER],
-    licenses: [
-      {
-        id: 'license-demo-1',
-        license_key: 'DEMO-CORE-0001-NODE',
-        created_by: DEMO_USER.email,
-        hwid: 'MAC-DEMO-LOCAL',
-        status: 'active',
-        purchase_date: now,
-        transfer_history: [],
-        created_date: now,
-        updated_date: now,
-      },
-    ],
-    logs: [
-      {
-        id: 'log-demo-1',
-        action: 'seed',
-        license_key: 'DEMO-CORE-0001-NODE',
-        user_email: DEMO_USER.email,
-        hwid: 'MAC-DEMO-LOCAL',
-        details: 'Seeded local operator data',
-        api_status: 'success',
-        created_date: now,
-      },
-    ],
+    users: [],
+    licenses: [],
+    logs: [],
   };
 }
 
@@ -72,21 +36,49 @@ function persistStorage(key, value) {
   window.localStorage.setItem(key, JSON.stringify(value));
 }
 
-function generateLicenseKey() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  const segments = [];
+function stripeDisplayId(value) {
+  const clean = String(value || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return clean ? `STRIPE-${clean.slice(-10)}` : 'STRIPE-PENDING';
+}
 
-  for (let segmentIndex = 0; segmentIndex < 4; segmentIndex += 1) {
-    let segment = '';
+function mapServerLicense(license) {
+  return {
+    id: license.id,
+    backend_id: license.id,
+    source: 'backend',
+    license_key: license.payment_provider === 'stripe'
+      ? stripeDisplayId(license.payment_reference || license.id)
+      : `LICENSE-${String(license.id || '').slice(0, 8).toUpperCase()}`,
+    created_by: license.user_email,
+    hwid: null,
+    status: license.status,
+    license_type: license.license_type,
+    payment_provider: license.payment_provider || 'manual',
+    amount_cents: license.amount_cents ?? 0,
+    purchase_date: license.created_at,
+    transfer_history: [],
+    created_date: license.created_at,
+    updated_date: license.updated_at,
+  };
+}
 
-    for (let charIndex = 0; charIndex < 4; charIndex += 1) {
-      segment += chars[Math.floor(Math.random() * chars.length)];
-    }
-
-    segments.push(segment);
-  }
-
-  return segments.join('-');
+function mapServerCheckout(checkout) {
+  return {
+    id: checkout.id,
+    backend_id: checkout.id,
+    source: 'backend',
+    license_key: checkout.license_type === 'trial' ? 'TRIAL-STARTS-IN-APP' : stripeDisplayId(checkout.payment_reference),
+    created_by: checkout.email,
+    hwid: null,
+    status: checkout.status,
+    license_type: checkout.license_type,
+    payment_provider: checkout.payment_provider,
+    amount_cents: checkout.amount_cents ?? 0,
+    purchase_date: checkout.created_at,
+    transfer_history: [],
+    created_date: checkout.created_at,
+    updated_date: checkout.updated_at,
+  };
 }
 
 export const AuthProvider = ({ children }) => {
@@ -95,14 +87,54 @@ export const AuthProvider = ({ children }) => {
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [authError, setAuthError] = useState(null);
 
+  const mergeServerDashboardData = (payload) => {
+    const serverLicenses = (payload?.licenses || []).map(mapServerLicense);
+    const serverCheckouts = (payload?.checkout_sessions || [])
+      .filter((checkout) => !checkout.license_id)
+      .map(mapServerCheckout);
+    const serverRecords = [...serverLicenses, ...serverCheckouts];
+    const serverIds = new Set(serverRecords.map((record) => record.backend_id));
+
+    setData((current) => {
+      const localRecords = current.licenses.filter((license) => (
+        license.source !== 'backend' && !serverIds.has(license.backend_id || license.id)
+      ));
+      const next = {
+        ...current,
+        licenses: [...serverRecords, ...localRecords],
+      };
+      persistStorage(STORAGE_KEYS.data, next);
+      return next;
+    });
+  };
+
+  const refreshServerLicenses = async () => {
+    const payload = await webLicenses();
+    mergeServerDashboardData(payload);
+    return payload;
+  };
+
   useEffect(() => {
     const storedData = readStorage(STORAGE_KEYS.data, null) ?? createSeedData();
-    const storedSession = readStorage(STORAGE_KEYS.session, null);
 
     persistStorage(STORAGE_KEYS.data, storedData);
     setData(storedData);
-    setUser(storedSession);
-    setIsLoadingAuth(false);
+
+    const token = getWebToken();
+    if (!token) {
+      setIsLoadingAuth(false);
+      return;
+    }
+
+    webMe()
+      .then(async (session) => {
+        setUser(session.user);
+        await webLicenses().then(mergeServerDashboardData).catch(() => undefined);
+      })
+      .catch(() => {
+        setUser(null);
+      })
+      .finally(() => setIsLoadingAuth(false));
   }, []);
 
   const commitData = (updater) => {
@@ -117,25 +149,22 @@ export const AuthProvider = ({ children }) => {
     id: createId('log'),
     action,
     license_key: licenseKey,
-    user_email: extra.user_email ?? user?.email ?? DEMO_USER.email,
+    user_email: extra.user_email ?? user?.email ?? 'unknown',
     hwid: extra.hwid ?? null,
     details,
     api_status: extra.api_status ?? 'success',
     created_date: new Date().toISOString(),
   });
 
-  const login = async (username, password) => {
+  const login = async ({ email, confirmEmail, password }) => {
     setAuthError(null);
     setIsLoadingAuth(true);
 
     try {
-      if (username !== 'admin' || password !== DASHBOARD_PASSWORD) {
-        throw new Error('Invalid username or password');
-      }
-
-      persistStorage(STORAGE_KEYS.session, DEMO_USER);
-      setUser(DEMO_USER);
-      return DEMO_USER;
+      const session = await webLogin({ email, confirmEmail, password });
+      setUser(session.user);
+      await refreshServerLicenses().catch(() => undefined);
+      return session.user;
     } catch (error) {
       setUser(null);
       setAuthError({
@@ -148,8 +177,8 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const logout = (redirectTo = '/login') => {
-    window.localStorage.removeItem(STORAGE_KEYS.session);
+  const logout = async (redirectTo = '/login') => {
+    await webLogout().catch(() => undefined);
     setUser(null);
     setAuthError({
       type: 'auth_required',
@@ -170,15 +199,16 @@ export const AuthProvider = ({ children }) => {
     const checkout = await createCheckout({
       paymentProvider: paymentMethod,
       licenseType: 'paid',
-      email: user?.email ?? DEMO_USER.email,
+      email: user?.email,
     });
-    const licenseKey = checkout.activation_key || generateLicenseKey();
     const nextLicense = {
-      id: checkout.checkout_session?.activation_key_id || createId('license'),
-      license_key: licenseKey,
-      created_by: user?.email ?? DEMO_USER.email,
+      id: checkout.checkout_session?.id || createId('checkout'),
+      backend_id: checkout.checkout_session?.id,
+      source: 'backend',
+      license_key: stripeDisplayId(checkout.checkout_session?.payment_reference),
+      created_by: user?.email,
       hwid: null,
-      status: 'active',
+      status: checkout.checkout_session?.status || 'pending',
       license_type: 'paid',
       payment_provider: paymentMethod,
       amount_cents: checkout.checkout_session?.amount_cents ?? 2000,
@@ -186,17 +216,21 @@ export const AuthProvider = ({ children }) => {
       transfer_history: [],
       created_date: now,
       updated_date: now,
+      redirect_url: checkout.checkout_url,
     };
 
     commitData((current) => ({
       ...current,
       licenses: [...current.licenses, nextLicense],
       logs: [
-        createLog('purchase', licenseKey, `License purchased via ${paymentMethod}`),
-        createLog('activation_key_created', licenseKey, 'Activation key created by backend checkout'),
+        createLog('checkout_started', nextLicense.license_key, 'Stripe checkout started. License activates after payment webhook confirmation.'),
         ...current.logs,
       ],
     }));
+
+    if (checkout.checkout_url) {
+      window.location.assign(checkout.checkout_url);
+    }
 
     return nextLicense;
   };
@@ -206,12 +240,12 @@ export const AuthProvider = ({ children }) => {
     const checkout = await createCheckout({
       paymentProvider: 'stripe',
       licenseType: 'trial',
-      email: user?.email ?? DEMO_USER.email,
+      email: user?.email,
     });
     const trialRecord = {
       id: checkout.checkout_session?.id || createId('trial'),
       license_key: 'TRIAL-STARTS-IN-APP',
-      created_by: user?.email ?? DEMO_USER.email,
+      created_by: user?.email,
       hwid: null,
       status: 'pending',
       license_type: 'trial',
@@ -369,6 +403,7 @@ export const AuthProvider = ({ children }) => {
     unassignLicense,
     revokeLicense,
     banUser,
+    refreshServerLicenses,
   }), [authError, data.licenses, data.logs, data.users, isLoadingAuth, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -11,6 +11,7 @@ tags:
   - name: System
   - name: Admin
   - name: Auth
+  - name: Website
 paths:
   /health:
     get:
@@ -423,6 +424,89 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
+  /checkout/create:
+    post:
+      tags: [Website]
+      summary: Create a Stripe checkout session or local trial intent
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCheckoutRequest"
+      responses:
+        "201":
+          description: Checkout created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateCheckoutResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "501":
+          description: Unsupported payment provider
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Stripe checkout creation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /webhooks/stripe:
+    post:
+      tags: [Website]
+      summary: Receive Stripe webhook events
+      description: Verifies Stripe-Signature using STRIPE_WEBHOOK_SECRET before fulfilling paid licenses.
+      parameters:
+        - in: header
+          name: Stripe-Signature
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Event received
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StripeWebhookResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "503":
+          description: Stripe webhook secret is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /web/licenses:
+    get:
+      tags: [Website]
+      summary: List licenses and checkout sessions for the logged-in web user
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: User license state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebLicensesResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+
   /auth/register:
     post:
       tags: [Auth]
@@ -720,6 +804,7 @@ components:
         id: { type: string, format: uuid }
         email: { type: string, format: email }
         is_active: { type: boolean }
+        email_confirmed: { type: boolean }
         role: { type: string, enum: [user, admin] }
         admin_notes: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
@@ -830,8 +915,13 @@ components:
         user_id: { type: string, format: uuid }
         user_email: { type: string, format: email, nullable: true }
         product_code: { type: string }
+        license_type: { type: string, enum: [paid, trial] }
         status: { type: string, enum: [active, suspended, cancelled, expired] }
         max_devices: { type: integer }
+        payment_provider: { type: string, nullable: true }
+        payment_reference: { type: string, nullable: true }
+        amount_cents: { type: integer, nullable: true }
+        currency: { type: string }
         admin_notes: { type: string, nullable: true }
         starts_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time, nullable: true }
@@ -859,6 +949,71 @@ components:
         max_devices: { type: integer, minimum: 1 }
         expires_at: { type: string, format: date-time, nullable: true }
         admin_notes: { type: string, nullable: true }
+
+    CheckoutSessionRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid, nullable: true }
+        email: { type: string, format: email, nullable: true }
+        license_type: { type: string, enum: [paid, trial] }
+        payment_provider: { type: string, enum: [stripe, paypal, crypto] }
+        payment_reference: { type: string, nullable: true }
+        status: { type: string, enum: [pending, completed, failed, cancelled] }
+        amount_cents: { type: integer }
+        currency: { type: string }
+        license_id: { type: string, format: uuid, nullable: true }
+        activation_key_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreateCheckoutRequest:
+      type: object
+      required: [payment_provider, license_type]
+      properties:
+        payment_provider:
+          type: string
+          enum: [stripe]
+        license_type:
+          type: string
+          enum: [paid, trial]
+        product_code:
+          type: string
+          example: BLOCK_BLAST_SOLVER
+        path:
+          type: string
+          example: /dashboard/purchase
+        anonymous_id:
+          type: string
+
+    CreateCheckoutResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        message: { type: string }
+        checkout_session: { $ref: "#/components/schemas/CheckoutSessionRecord" }
+        stripe_session_id: { type: string, nullable: true }
+        checkout_url: { type: string, nullable: true }
+
+    StripeWebhookResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        received: { type: boolean }
+        status: { type: string }
+        checkout_session_id: { type: string, format: uuid, nullable: true }
+        license_id: { type: string, format: uuid, nullable: true }
+
+    WebLicensesResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        licenses:
+          type: array
+          items: { $ref: "#/components/schemas/LicenseRecord" }
+        checkout_sessions:
+          type: array
+          items: { $ref: "#/components/schemas/CheckoutSessionRecord" }
 
     DeleteByIdResponse:
       type: object

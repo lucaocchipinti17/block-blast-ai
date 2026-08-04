@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bitcoin, Check, Cpu, CreditCard, RefreshCw, Shield, Zap } from 'lucide-react';
+import { Check, Cpu, CreditCard, RefreshCw, Shield, Zap } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/lib/AuthContext';
 
@@ -13,8 +13,6 @@ const specs = [
 
 const paymentMethods = [
   { id: 'stripe', label: 'STRIPE', icon: CreditCard, sub: 'Cards, wallets, bank methods' },
-  { id: 'paypal', label: 'PAYPAL', icon: null, sub: 'Instant payment' },
-  { id: 'crypto', label: 'CRYPTO', icon: Bitcoin, sub: 'BTC, ETH, USDT' },
 ];
 
 export default function DashboardPurchase() {
@@ -31,6 +29,9 @@ export default function DashboardPurchase() {
 
     try {
       const createdLicense = await purchaseLicense(paymentMethod);
+      if (createdLicense?.redirect_url) {
+        return;
+      }
       setNewKey(createdLicense.license_key);
       setPurchaseKind('paid');
       setPurchased(true);
@@ -131,7 +132,7 @@ export default function DashboardPurchase() {
 
       <div className="mb-6">
         <p className="text-[11px] text-muted-foreground tracking-wider mb-3">SELECT PAYMENT METHOD</p>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {paymentMethods.map((method) => (
             <button
               key={method.id}
@@ -160,9 +161,7 @@ export default function DashboardPurchase() {
       </div>
 
       <div className="border border-carbon/50 bg-carbon/10 px-4 py-3 mb-6 text-[10px] text-muted-foreground tracking-wide">
-        {paymentMethod === 'stripe' && 'MVP Stripe checkout records an activation key for local launch testing.'}
-        {paymentMethod === 'paypal' && 'MVP PayPal checkout records the selected provider and creates a paid activation key.'}
-        {paymentMethod === 'crypto' && 'MVP crypto checkout records the selected provider and creates a paid activation key.'}
+        Stripe checkout redirects to a hosted payment page. Your license activates after Stripe confirms payment through the webhook.
       </div>
 
       <div className="grid gap-3">
@@ -178,7 +177,7 @@ export default function DashboardPurchase() {
           <div className="relative">
             <p className="text-3xl font-extrabold text-signal mb-1">$20</p>
             <p className="text-xs tracking-[0.3em] text-muted-foreground">
-              {isPurchasing ? 'CREATING LICENSE...' : `PAY VIA ${paymentMethod.toUpperCase()} // CREATE LICENSE`}
+              {isPurchasing ? 'REDIRECTING TO STRIPE...' : 'PAY WITH STRIPE // ACTIVATE AFTER WEBHOOK'}
             </p>
           </div>
         </motion.button>
