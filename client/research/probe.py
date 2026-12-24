@@ -33,10 +33,16 @@ def report(**fields):
     print(json.dumps(fields), flush=True)
 
 
+class MissingUSBDevice(ExperimentError):
+    pass
+
+
 async def discover():
     started = time.perf_counter()
     devices = [device for device in await list_devices() if device.is_usb]
     report(usb_count=len(devices), discovery_ms=(time.perf_counter() - started) * 1000)
+    if not devices:
+        raise MissingUSBDevice("No iPhone detected over USB. Reconnect and unlock the phone")
     if len(devices) != 1:
         raise ExperimentError("Connect exactly one authorized iPhone over USB")
     return devices[0].serial

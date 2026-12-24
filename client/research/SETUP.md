@@ -20,6 +20,12 @@ Discovery requires exactly one USB device. Use a data cable, unlock the phone an
 2. If Developer Mode is off, obtain approval for the security change and restart. Follow [Apple's Developer Mode procedure](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/). Confirm after reboot and unlock.
 3. If no compatible image is mounted, request approval for image installation and personalization. The [upstream recipes](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/cli-recipes.md) describe `pymobiledevice3 mounter auto-mount` with internet access. On iOS 27 the tool installs a cryptex. Reinspect after reboot. Do not replace or remove an existing image automatically. See [troubleshooting](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/troubleshooting.md).
 
+## Continuous simulator rounds
+
+Double-click **Run Continuous.command** with the calibrated simulator open in portrait and a full tray visible. Press **Start** to capture the board and three pieces, solve, place and repeat over one USB session. The grids show the latest detected board and remaining pieces. Press **Stop** or Escape to request a stop. A running touch may take a moment to release. Keep the simulator in front and run only one controller at a time.
+
+This mode accepts detected shapes automatically. An inconclusive lifted-shape reading uses the calibrated pickup estimate or releases at the current position. A measured offset still triggers correction. A failed board check, missing tray, lost connection or exhausted legal moves ends the loop. Check the phone before starting again. Each Start begins with a fresh score and streak estimate. For manual edits use **Run Round.command**.
+
 ## Supervised simulator rounds
 
 On this Mac double-click **Run Round.command** or run `.venv/bin/python round_runner.py` from client/research. Use the existing research environment with requirements.txt installed. The runner uses USB for both screenshots and input. It requires the calibrated 1179 × 2556 portrait layout and dark theme. Keep your authorized simulator in front throughout. The runner checks screen content and geometry but cannot enforce app identity.

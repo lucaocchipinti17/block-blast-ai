@@ -14,12 +14,15 @@ from tkinter import ttk
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
+from pymobiledevice3.exceptions import (
+    ConnectionFailedError, ConnectionTerminatedError, DeviceNotFoundError, NoDeviceConnectedError,
+)
 from pymobiledevice3.remote.core_device.hid_service import (
     DIGITIZER_EVENT_END, DIGITIZER_EVENT_POSITION, DIGITIZER_EVENT_START,
 )
 from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
 
-from probe import (DeviceInfoService, IndigoHIDService, UserspaceRsdTunnel,
+from probe import (DeviceInfoService, ExperimentError, MissingUSBDevice, IndigoHIDService, UserspaceRsdTunnel,
                    discover, geometry, inspect_device)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -138,15 +141,34 @@ def displacement(frame, move):
             if len(visible) < max(1, best_count):
                 continue
             distances = np.linalg.norm(visible[:, None] - points, axis=2)
-            if distances.min(axis=1).max() > 7:
-                continue
+            intact = distances.min(axis=1) <= 7
+            if not intact.all():
+                # One cell can merge with a neighboring occupied block. Require
+                # intact anchors and independent evidence for the missing cell.
+                if intact.sum() < 2 or (~intact).sum() != 1:
+                    continue
+                missing = visible[~intact][0]
+                if not len(old):
+                    continue
+                x, y = np.rint(missing).astype(int)
+                patch = frame[y-45:y+45, x-45:x+45]
+                yy, xx = np.ogrid[y-45:y+45, x-45:x+45]
+                fresh = np.ones((90, 90), dtype=bool)
+                for ox, oy in old:
+                    fresh &= (abs(xx - ox) > 65) | (abs(yy - oy) > 65)
+                if fresh.mean() < .20 or patch.shape[:2] != fresh.shape:
+                    continue
+                patch = patch[fresh]
+                bright = patch.max(axis=1)
+                if np.mean((bright > 140) & (bright - patch.min(axis=1) > 35)) < .9:
+                    continue
             # At screen edges a shifted subset can also match a straight bar.
             # Prefer the translation supported by the most visible cells.
             if len(visible) > best_count:
                 matches.clear()
                 best_count = len(visible)
             matched = points[distances.argmin(axis=1)]
-            matches.append(np.median(matched - visible, axis=0) + delta)
+            matches.append(np.median((matched - visible)[intact], axis=0) + delta)
     if len(matches) != 1:
         raise Pause(f"Found {len(matches)} matching lifted shapes near target")
     return matches[0]
@@ -183,7 +205,7 @@ def learned_gain(path):
             for line in source:
                 try:
                     record = json.loads(line)
-                    if record["verified"] is not True:
+                    if record["verified"] is not True or record.get("estimated_lift"):
                         continue
                     segment = record["segments"][0]
                     for axis in (0, 1):
@@ -202,15 +224,50 @@ def learned_gain(path):
                      for values in samples])
 
 
-def save_trace(trace):
+def save_trace(trace, path=TRACE_PATH):
     try:
-        with TRACE_PATH.open("a", encoding="utf-8") as output:
+        with path.open("a", encoding="utf-8") as output:
             output.write(json.dumps(trace) + "\n")
     except OSError:
         print("Could not save calibration measurements", flush=True)
 
 
-async def drag(hid, capture, move, origin, stop, trace):
+USB_ERRORS = (MissingUSBDevice, NoDeviceConnectedError, DeviceNotFoundError,
+              ConnectionTerminatedError, ConnectionFailedError, ConnectionError)
+
+
+def failure_message(error):
+    if isinstance(error, (ExperimentError, Pause)):
+        return str(error)
+    if isinstance(error, USB_ERRORS):
+        return "Device connection lost. Reconnect and unlock the iPhone"
+    if isinstance(error, TimeoutError):
+        return "Timed out waiting for the device"
+    return type(error).__name__
+
+
+async def run_operation(operation, stop, messages):
+    # Only restart while the entire operation is still read-only.
+    progress = {"stage": "USB setup", "touch_started": False}
+    for attempt in range(3):
+        if stop.is_set():
+            raise Pause("Stopped by operator")
+        try:
+            progress["stage"] = "USB setup"
+            return await operation(progress)
+        except Exception as error:
+            retry = isinstance(error, USB_ERRORS) and not progress["touch_started"] and attempt < 2
+            detail = failure_message(error)
+            event = {"time": time.time(), "stage": progress["stage"],
+                     "error": type(error).__name__, "detail": detail, "retry": retry}
+            save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
+            if not retry:
+                raise Pause(f"{progress['stage']} · {detail}") from error
+            messages.put(("status", f"{detail}. Retrying USB ({attempt + 1}/2)…"))
+            await asyncio.sleep(attempt + 1)
+
+
+async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
     position = origin.copy()
     initial_gain = learned_gain(TRACE_PATH)
 
@@ -231,13 +288,21 @@ async def drag(hid, capture, move, origin, stop, trace):
 
     aligned = False
     try:
+        trace["stage"] = "touch down"
         await send(DIGITIZER_EVENT_START)
+        trace["stage"] = "pickup capture"
         await asyncio.sleep(.10)
         pickup_frame = await capture()
         if tray_cells(pickup_frame, move.placement.piece_index).size:
             await asyncio.sleep(.15)
             pickup_frame = await capture()
-        lifted = lifted_center(pickup_frame, move)
+        try:
+            lifted = lifted_center(pickup_frame, move)
+        except Pause:
+            if not continuous:
+                raise
+            lifted = np.array([origin[0], LIFT_CENTER_Y])
+            trace["estimated_lift"] = True
         destination, _ = footprint_geometry(move)
         desired_motion = destination - lifted
         distance = desired_motion / initial_gain + drag_offset(move)
@@ -246,10 +311,23 @@ async def drag(hid, capture, move, origin, stop, trace):
         print(f"Slot {move.placement.piece_index + 1} · initial finger travel {distance} px", flush=True)
         if stop.is_set():
             raise Pause("Stopped by operator")
+        trace["stage"] = "initial drag"
         await travel(origin + distance, travel_steps(distance))
         for attempt in range(3):
-            await asyncio.sleep(.20)
-            error = displacement(await capture(), move)
+            await asyncio.sleep(.10 if continuous else .20)
+            trace["stage"] = "alignment capture"
+            frame = await capture()
+            if stop.is_set():
+                raise Pause("Stopped by operator")
+            try:
+                error = displacement(frame, move)
+            except Pause as error_reading:
+                if continuous:
+                    trace["alignment_skipped"] = str(error_reading)
+                    aligned = True
+                    break
+                await asyncio.sleep(.15)
+                error = displacement(await capture(), move)
             trace["segments"][-1]["error"] = error.tolist()
             if stop.is_set():
                 raise Pause("Stopped by operator")
@@ -263,16 +341,27 @@ async def drag(hid, capture, move, origin, stop, trace):
                 gain = initial_gain.copy()
                 np.divide(desired_motion + error, travelled, out=gain, where=abs(travelled) >= 100)
                 correction = error / np.clip(gain, .8, 1.3)
+                trace["stage"] = "correction"
                 await travel(position - correction, 7)
         if not aligned:
             raise Pause("Could not align the piece")
-    finally:
+    except BaseException as error:
+        # Keep the original error even if the transport also fails during cleanup.
         try:
-            if not aligned:
+            if not isinstance(error, USB_ERRORS) and trace["segments"]:
                 await travel(origin, 18)
-        finally:
+                trace["return_attempted"] = True
+        except Exception as cleanup:
+            trace["return_error"] = type(cleanup).__name__
+        try:
             await send(DIGITIZER_EVENT_END)
-            trace["release"] = "aligned" if aligned else "return_attempt"
+            trace["release"] = "cleanup"
+        except Exception as cleanup:
+            trace["release_error"] = type(cleanup).__name__
+        raise
+    trace["stage"] = "release"
+    await send(DIGITIZER_EVENT_END)
+    trace["release"] = "unconfirmed" if "alignment_skipped" in trace else "aligned"
 
 
 async def settled(capture, expected, slot, trace):
@@ -291,7 +380,7 @@ async def settled(capture, expected, slot, trace):
     raise Pause("Board or tray did not settle as predicted")
 
 
-async def execute(serial, reference, request, stop, messages):
+async def execute(serial, reference, request, stop, messages, progress):
     plan = await asyncio.to_thread(PlanningService(HeuristicSolver(HeuristicAgent())).plan, request)
     if len(plan.moves) != 3:
         raise Pause("Solver found no complete round")
@@ -301,6 +390,7 @@ async def execute(serial, reference, request, stop, messages):
         async with IndigoHIDService(rsd) as hid:
             for index, move in enumerate(plan.moves):
                 slot = move.placement.piece_index
+                progress["stage"] = f"Move {index+1} preflight"
                 before = await capture()
                 if index == 0:
                     if cv2.absdiff(before, reference)[630:2090].mean() > 3:
@@ -316,12 +406,15 @@ async def execute(serial, reference, request, stop, messages):
                     "cells": move.occupied_cells, "segments": [], "verified": False,
                 }
                 try:
+                    progress["touch_started"] = True
                     await drag(hid, capture, move, origin, stop, trace)
+                    trace["stage"] = "board verification"
                     frame = await settled(capture, move.state_after.board,
                                           slot if index < 2 else None, trace)
                     trace["verified"] = True
                 except Exception as error:
-                    trace["failure"] = str(error) if isinstance(error, Pause) else type(error).__name__
+                    progress["stage"] = f"Move {index+1} {trace.get('stage', 'drag')}"
+                    trace["failure"] = failure_message(error)
                     raise
                 finally:
                     save_trace(trace)
@@ -329,8 +422,9 @@ async def execute(serial, reference, request, stop, messages):
     return plan.final_state
 
 
-async def scan():
+async def scan(progress):
     async with connect() as (serial, _, capture):
+        progress["stage"] = "Screen capture"
         frame = await capture()
         return serial, frame, list(read_tray(frame))
 
@@ -413,22 +507,23 @@ class Runner:
         else:
             self.root.destroy()
 
-    def submit(self, coroutine, result):
+    def submit(self, operation, result):
         self.stop.clear()
         self.mode("busy")
         self.status.configure(text="Capturing…" if result == "scan" else "Planning and checking board…")
 
         def worker():
             try:
-                value = asyncio.run(asyncio.wait_for(coroutine, timeout=90))
+                task = run_operation(operation, self.stop, self.messages)
+                value = asyncio.run(asyncio.wait_for(task, timeout=90))
                 self.messages.put((result, value))
             except Exception as error:
-                detail = str(error) if isinstance(error, Pause) else type(error).__name__
+                detail = failure_message(error)
                 self.messages.put(("error", detail))
         threading.Thread(target=worker, daemon=True).start()
 
     def capture(self):
-        self.submit(scan(), "scan")
+        self.submit(scan, "scan")
 
     def place(self):
         try:
@@ -439,7 +534,11 @@ class Runner:
         except ValueError:
             self.status.configure(text="Resolve orange cells and enter three nonempty pieces.")
             return
-        self.submit(execute(self.serial, self.reference, request, self.stop, self.messages), "done")
+
+        def place_round(progress):
+            return execute(self.serial, self.reference, request, self.stop, self.messages, progress)
+
+        self.submit(place_round, "done")
 
     def confirm(self):
         state = GameState(self.board.values)
