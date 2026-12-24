@@ -1,0 +1,37 @@
+# Lab setup
+
+Use a dedicated authorized phone and a private test network. Run from client/research. The virtual environment is separate from the desktop app. The probe uses an existing pairing and declines automatic pairing and network tunnel fallback.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python probe.py discover
+python probe.py baseline
+python probe.py inspect
+```
+
+Discovery requires exactly one USB device. Use a data cable, unlock the phone and check Finder if the count is zero. Baseline times the existing trusted USB session, checks Developer Mode and image status, reads the screen size and scale from the mobile iTunes domain and queries SpringBoard for orientation. This works on the tested iOS 18.6.2 phone with Developer Mode off. Inspect repeats those checks and, when ready, checks the developer display geometry and Indigo availability. It opens a USB tunnel and service but sends no gestures. A missing display size or unexpected orientation stops the run. A null DDI build indicates missing metadata. Check the image status before assuming an image is absent.
+
+## Configuration requires separate approval
+
+1. If trust is missing, obtain owner approval before pairing in Finder. The owner handles all passcode prompts.
+2. If Developer Mode is off, obtain approval for the security change and restart. Follow [Apple's Developer Mode procedure](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/). Confirm after reboot and unlock.
+3. If no compatible image is mounted, request approval for image installation and personalization. The [upstream recipes](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/cli-recipes.md) describe `pymobiledevice3 mounter auto-mount` with internet access. On iOS 27 the tool installs a cryptex. Reinspect after reboot. Do not replace or remove an existing image automatically. See [troubleshooting](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/troubleshooting.md).
+
+## Controlled input
+
+Use the Mac's private LAN IPv4 address in place of MAC_IP. USB carries developer input. The LAN is used only for the test page and receipt telemetry. The temporary server uses a random path and plain HTTP. Keep the URL private and close the tab after testing.
+
+```sh
+python probe.py exercise --bind MAC_IP --duration 0.4 --steps 24 --repeat 1
+```
+
+Open the printed URL in Safari on the same phone. Keep Safari foreground, portrait, at normal zoom with the page stationary. Tap the center circle manually. Confirm all three circles are visible and centered horizontally at mid-screen. If the calibration misses or Safari reports inconsistent geometry, stop. Type RUN only while the fixture is visible. Keep other apps closed and avoid further interaction. The page has no foreground lock. The program checks geometry before each gesture and stops on a failed receipt. A disconnected phone may have received part of a drag. Inspect it manually before starting a new session.
+
+## Customer effort
+
+The shortest candidate path is a compatible host with working Apple device connectivity, one USB cable, trust, Developer Mode and reboot, image preparation, and a service check. A bundled host runtime could remove Terminal steps only after distribution review. No clean-machine install or unattended recovery was demonstrated. Windows requires its own USB stack validation.
+
+WDA adds Xcode, a signed runner, provisioning, installation, launch and connection forwarding. Appium adds Node, the server and XCUITest driver. [Personal Team profiles](https://developer.apple.com/help/account/basics/about-your-developer-account) expire after seven days. [Registered devices](https://developer.apple.com/help/account/devices/devices-overview) are limited to 100 per product family per membership year. Prebuilding WDA does not solve ongoing provisioning.

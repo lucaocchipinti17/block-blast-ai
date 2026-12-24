@@ -1,0 +1,46 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Touch experiment</title>
+<style>
+body { margin: 0; background: #122335; color: white; font: 18px system-ui; touch-action: none; }
+#status { padding: 1em; }
+i { position: fixed; width: 44px; height: 44px; border: 2px solid #65efb3; border-radius: 50%;
+    transform: translate(-50%, -50%); pointer-events: none; }
+</style>
+<div id="status">Tap the center circle once to calibrate.</div>
+<script>
+const statusText = document.getElementById("status");
+const geometry = () => ({
+    width: screen.width, height: screen.height, scale: devicePixelRatio,
+    top: window.screenY, viewport: innerHeight, zoom: visualViewport.scale
+});
+function dot(x, y, color) {
+    const marker = document.createElement("i");
+    marker.style.left = x + "px";
+    marker.style.top = y + "px";
+    marker.style.backgroundColor = color;
+    document.body.append(marker);
+    return marker;
+}
+for (const x of [.3, .5, .7]) dot(x * screen.width, .5 * screen.height - screenY, "transparent");
+let path = [], start, marker;
+for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+    document.addEventListener(type, event => {
+        event.preventDefault();
+        if (type === "touchstart") {
+            path = [];
+            start = event.timeStamp;
+            marker?.remove();
+        }
+        const touch = event.changedTouches[0];
+        path.push([touch.screenX, touch.screenY, event.timeStamp - start]);
+        if (type === "touchend" || type === "touchcancel") {
+            marker = dot(touch.clientX, touch.clientY, "#ffae50");
+            statusText.textContent = type + " · " + path.length + " samples";
+            fetch(location.pathname, {method: "POST", body: JSON.stringify({
+                ...geometry(), path, type, trusted: event.isTrusted
+            })}).catch(() => statusText.textContent = "Connection lost");
+        }
+    }, {passive: false});
+}
+</script>
