@@ -38,6 +38,7 @@ from itertools import permutations as iter_permutations
 from typing import Optional
 
 from client.core.board import Board
+from client.core.rules import calculate_score, STREAK_CLEAR_WINDOW
 try:
     from client.engine import cxx_engine
 except Exception:  # noqa: BLE001
@@ -58,7 +59,6 @@ PY_MAX_NODES     = 120_000
 CPP_MAX_NODES    = 1_500_000
 PY_DEPTH_CAPS    = {1: 24, 2: 12}
 CPP_DEPTH_CAPS   = {1: 64, 2: 32}
-STREAK_CLEAR_WINDOW = 3
 
 # ── Default heuristic weights ─────────────────────────────────────────────────
 
@@ -153,21 +153,22 @@ class BitBoard:
         bits = self.bits | shifted_mask
         lines_cleared = 0
 
-        # Clear full rows
+        clear_mask = 0
+        # Both axes must see the same post-placement board.
         for r in range(8):
             row_bits = (bits >> (r * 8)) & _FULL_ROW
             if row_bits == _FULL_ROW:
-                bits &= ~(_FULL_ROW << (r * 8))
+                clear_mask |= (_FULL_ROW << (r * 8))
                 lines_cleared += 1
 
         # Clear full columns
         for c in range(8):
             col_mask = _FULL_COL_BASE << c
             if (bits & col_mask) == col_mask:
-                bits &= ~col_mask
+                clear_mask |= col_mask
                 lines_cleared += 1
 
-        return BitBoard(bits), lines_cleared
+        return BitBoard(bits & ~clear_mask), lines_cleared
 
     def popcount(self) -> int:
         """Number of filled cells (set bits)."""
@@ -291,8 +292,12 @@ class HeuristicAgent:
         eval_cache_max: int = 200_000,
         use_cpp_backend: bool = True,
         default_profile: str = "balanced",
+        search_seed: Optional[int] = None,
+        require_cpp: bool = False,
         verbose: bool = False,
     ):
+        self.require_cpp = require_cpp
+        self.rng = random.Random(search_seed)
         self.weights          = {**DEFAULT_WEIGHTS, **(weights or {})}
         self.sample_threshold = sample_threshold
         self.sample_size      = sample_size
@@ -306,6 +311,8 @@ class HeuristicAgent:
             if verbose and not self._cpp_available:
                 print("  [agent] C++ backend unavailable; using Python backend.")
 
+        if require_cpp and not self._cpp_available:
+            raise RuntimeError("C++ engine unavailable")
         if max_nodes is None:
             self.max_nodes = CPP_MAX_NODES if self._cpp_available else PY_MAX_NODES
         else:
@@ -481,26 +488,6 @@ class HeuristicAgent:
         cfg = PROFILE_CONFIGS[name]
         return name, float(cfg["board_weight"]), float(cfg["streak_bonus"])
 
-    @staticmethod
-    def _advance_streak_state(
-        streak: int,
-        moves_since_clear: int,
-        lines_cleared: int,
-    ) -> tuple[int, int]:
-        """
-        Advance streak state using a 3-move streak window.
-        A line clear continues the streak only if the previous clear was <=3 moves ago.
-        """
-        if lines_cleared > 0:
-            if streak > 0 and moves_since_clear < STREAK_CLEAR_WINDOW:
-                return streak + 1, 0
-            return 1, 0
-
-        next_gap = min(STREAK_CLEAR_WINDOW, max(0, moves_since_clear) + 1)
-        if streak > 0 and next_gap < STREAK_CLEAR_WINDOW:
-            return streak, next_gap
-        return 0, next_gap
-
     def _best_plan_cpp(
         self,
         bb: BitBoard,
@@ -534,6 +521,7 @@ class HeuristicAgent:
 
         try:
             plan = cxx_engine.best_plan_cpp(
+                search_seed=self.rng.getrandbits(64),
                 board_bits=int(bb.bits),
                 base_masks=base_masks,
                 hs=hs,
@@ -553,8 +541,12 @@ class HeuristicAgent:
                 board_weight=float(board_weight),
                 streak_bonus=float(streak_bonus),
             )
+            if plan is None:
+                raise RuntimeError("Native search returned no plan")
             return plan
         except Exception:
+            if self.require_cpp:
+                raise RuntimeError("Native search failed")
             # Graceful runtime fallback to Python backend if C++ path fails.
             self._cpp_available = False
             return None
@@ -629,14 +621,9 @@ class HeuristicAgent:
             children = self._limit_children(children, depth, use_sampling)
             for idx, row, col, lines, new_bb in children:
                 cells = cells_per_idx[idx]
-                next_streak, next_moves_since_clear = self._advance_streak_state(
-                    cur_streak,
-                    cur_moves_since_clear,
-                    lines,
+                move_points, next_streak, next_moves_since_clear = calculate_score(
+                    cells, lines, cur_streak, cur_moves_since_clear
                 )
-                move_points = cells
-                if lines > 0:
-                    move_points += lines * next_streak * 10
 
                 child_score, child_steps = dfs(
                     new_bb,
@@ -672,7 +659,7 @@ class HeuristicAgent:
             return children
 
         if use_sampling and depth == 0 and len(children) > self.sample_size:
-            children = random.sample(children, self.sample_size)
+            children = self.rng.sample(children, self.sample_size)
 
         cap = self.depth_branch_caps.get(depth)
         if cap is None or len(children) <= cap:
@@ -707,10 +694,7 @@ class HeuristicAgent:
             if not bb.can_place(mask):
                 continue
             new_bb, lines = bb.place(mask)
-            next_streak, _ = self._advance_streak_state(streak, moves_since_clear, lines)
-            points = cells
-            if lines > 0:
-                points += lines * next_streak * 10
+            points, next_streak, _ = calculate_score(cells, lines, streak, moves_since_clear)
             score = points + board_weight * self._evaluate_bits_cached(new_bb.bits) + streak_bonus * next_streak
             if score > best_score:
                 best_score = score
@@ -748,14 +732,9 @@ class HeuristicAgent:
                     if not current_bb.can_place(mask):
                         continue
                     new_bb, lines = current_bb.place(mask)
-                    next_streak, next_moves_since_clear = self._advance_streak_state(
-                        current_streak,
-                        current_moves_since_clear,
-                        lines,
+                    points, next_streak, next_moves_since_clear = calculate_score(
+                        cells_per_idx[idx], lines, current_streak, current_moves_since_clear
                     )
-                    points = cells_per_idx[idx]
-                    if lines > 0:
-                        points += lines * next_streak * 10
                     score = points + board_weight * self._evaluate_bits_cached(new_bb.bits) + streak_bonus * next_streak
                     if score > best_score:
                         best_score = score

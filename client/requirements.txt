@@ -1,5 +1,2 @@
-numpy>=1.24
-opencv-python>=4.8
-mss>=9.0
-pygetwindow>=0.0.9
-keyring>=25.0
+# Install from client/ with pip install -r requirements.txt
+.[desktop]

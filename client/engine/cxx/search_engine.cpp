@@ -86,12 +86,13 @@ inline int popcount64(uint64_t x) {
 
 inline std::pair<uint64_t, int> place_piece(uint64_t bits, uint64_t shifted_mask) {
     bits |= shifted_mask;
+    uint64_t clear_mask = 0;
     int lines = 0;
 
     for (int r = 0; r < 8; ++r) {
         uint64_t row_bits = (bits >> (r * 8)) & FULL_ROW;
         if (row_bits == FULL_ROW) {
-            bits &= ~(FULL_ROW << (r * 8));
+            clear_mask |= (FULL_ROW << (r * 8));
             ++lines;
         }
     }
@@ -99,12 +100,12 @@ inline std::pair<uint64_t, int> place_piece(uint64_t bits, uint64_t shifted_mask
     for (int c = 0; c < 8; ++c) {
         uint64_t col_mask = FULL_COL_BASE << c;
         if ((bits & col_mask) == col_mask) {
-            bits &= ~col_mask;
+            clear_mask |= col_mask;
             ++lines;
         }
     }
 
-    return {bits, lines};
+    return {bits & ~clear_mask, lines};
 }
 
 inline bool can_place(uint64_t board_bits, uint64_t shifted_mask) {
@@ -376,6 +377,10 @@ struct SearchContext {
     Transposition trans;
 };
 
+inline double placement_points(int cells, int lines, int new_streak) {
+    return cells + 10.0 * lines * new_streak;
+}
+
 inline std::pair<int, int> advance_streak_state(int streak, int moves_since_clear, int lines_cleared) {
     if (lines_cleared > 0) {
         if (streak > 0 && moves_since_clear < STREAK_CLEAR_WINDOW) {
@@ -458,10 +463,7 @@ SearchResult dfs(
         if (!child_res.valid) {
             continue;
         }
-        double move_points = static_cast<double>(ctx.piece_cells[child.slot_idx]);
-        if (child.lines > 0) {
-            move_points += static_cast<double>(child.lines * next_streak * 10);
-        }
+        double move_points = placement_points(ctx.piece_cells[child.slot_idx], child.lines, next_streak);
         double score = child_res.score + move_points;
         if (!best.valid || score > best.score) {
             best.valid = true;
@@ -498,16 +500,16 @@ SearchResult search_perm(
     std::chrono::steady_clock::time_point deadline,
     EvalCache& eval_cache,
     int eval_cache_max,
+    uint64_t seed,
     int& nodes_used
 ) {
-    std::random_device rd;
     SearchContext ctx{
         base_masks, hs, ws, piece_cells, perm, weights,
         initial_streak, initial_moves_since_clear, board_weight, streak_bonus,
         use_sampling, sample_size, cap_depth1, cap_depth2,
         node_budget, has_deadline, deadline,
         eval_cache_max,
-        0, false, std::mt19937_64(rd()), eval_cache, {}
+        0, false, std::mt19937_64(seed), eval_cache, {}
     };
     SearchResult res = dfs(ctx, board_bits, 0, initial_streak, initial_moves_since_clear);
     nodes_used = ctx.nodes;
@@ -551,10 +553,7 @@ std::vector<Step> greedy_fallback(
                     cur_moves_since_clear,
                     ch.lines
                 );
-                double move_points = static_cast<double>(piece_cells[slot]);
-                if (ch.lines > 0) {
-                    move_points += static_cast<double>(ch.lines * next_streak * 10);
-                }
+                double move_points = placement_points(piece_cells[slot], ch.lines, next_streak);
                 double s = move_points
                          + (board_weight * evaluate_bits(ch.bits, weights, eval_cache, eval_cache_max))
                          + (streak_bonus * static_cast<double>(next_streak));
@@ -585,7 +584,8 @@ std::vector<Step> greedy_fallback(
 
 } // namespace
 
-extern "C" int bb_best_plan(
+extern "C" int bb_best_plan_v2(
+    uint64_t search_seed,
     uint64_t board_bits,
     const uint64_t* base_masks,
     const int* hs,
@@ -700,6 +700,7 @@ extern "C" int bb_best_plan(
             deadline,
             eval_cache,
             eval_cache_max,
+            search_seed++,
             nodes_used
         );
 

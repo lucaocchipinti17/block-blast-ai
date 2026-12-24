@@ -2,6 +2,31 @@
 
 This document is for the next LLM or engineer working on the client-facing macOS app.
 
+## Planned live planner workflow
+
+Recorded December 19, 2026. These are future requirements for `planner/round_planner_gui.py`.
+
+1. **Bring iPhone mirroring into the app.** Investigate how QuickTime Player on macOS receives a connected iPhone's screen through New Movie Recording. Identify a supported way to capture the same screen feed directly in `vision/stream_capture.py`. Verify on a physical iPhone that the app can display gameplay and feed frames to the detector with QuickTime closed. The capture API is still an open research question.
+2. **Show placements on the live stream.** Draw each recommended piece over its target cells on the 8x8 board. Number placements in play order (1, 2, 3) and match each to its sidebar piece, even when the solver changes the order. Keep overlays aligned when the window resizes. Feed clean frames to detection so the overlays cannot affect recognition.
+3. **Make detections editable beside the stream.** Show the three detected pieces in bank order as editable 5x5 grids. Every cell edit should automatically rerun the solver and update the overlays without Undo or Submit. Preserve corrections for the current bank. If an edit leaves an invalid shape, clear stale guidance, flag the grid and resume planning as soon as the shape is valid.
+
+### Replanning without advancing the round
+
+Planning and rendering are separate. The desktop controller currently auto-commits each submitted plan and supports one Undo. Keep a snapshot of the board, score, streak and moves since the last clear at the start of the round. Simulate each revised plan on a fresh copy. Only display results for the latest edit. Decide how to confirm actual placements before advancing the saved game state.
+
+**Acceptance check.** Correct a misread piece twice while watching the stream. The latest correction should produce the same placements as entering the corrected bank from the start, with no duplicate score or streak changes and no manual resubmission.
+
+## Current implementation
+
+Start with [the client README](README.md) and [module contracts](docs/ARCHITECTURE.md).
+Development defaults to an in-memory demo. The real adapter uses /auth/heartbeat
+for validation. Confirm the remote contract before enabling HTTP.
+
+## Historical backend notes
+
+The following describes the earlier integration brief. Current code and the
+module contracts take precedence over older endpoint names and assumptions.
+
 The backend is now the source of truth for:
 
 - account registration
@@ -459,51 +484,3 @@ That means activation + automatic login is currently a **two-step client flow**:
 This is acceptable and intentional for now.
 
 If desired later, the backend could be changed so `/auth/register` directly returns an auth token.
-
-## Files In This Repo Relevant To The Client Work
-
-Backend:
-
-- `backend/app/routes.py` — actual API behavior
-- `backend/app/models.py` — data model
-- `backend/openapi.yaml` — API docs spec
-- `backend/README.md` — curl examples and admin cheat sheet
-- `backend/PROJECT_OVERVIEW.md` — plain-English repo explanation
-
-Client:
-
-Likely entrypoint:
-
-- `client/planner/round_planner_gui.py`
-
-Likely future auth files to create or refine:
-
-- `client/auth/hwid.py`
-- `client/auth/backend_client.py`
-- `client/auth/session_store.py`
-- login/activation UI integration in the Tkinter app
-
-## Recommended Client Implementation Order
-
-1. implement stable HWID retrieval
-2. implement backend auth client module
-3. implement local token store
-4. add login/register/activation UI
-5. wire register -> login -> validate flow
-6. gate solver UI behind successful validate
-7. add logout
-8. add periodic revalidation while app is open
-9. only then move to packaging `.app` and `.dmg`
-
-## Final Note For The Next LLM
-
-Treat the backend as stable for these core flows:
-
-- register
-- login
-- validate
-- logout
-- live auth session semantics
-- admin inspection APIs
-
-But remember: if the PostgreSQL schema already existed before recent changes, the DB may need to be dropped/recreated or altered manually, because `init-db` creates tables but does not migrate existing columns.

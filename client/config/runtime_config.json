@@ -1,4 +1,5 @@
 {
+  "auth_mode": "offline",
   "auth_api_base_url": "http://127.0.0.1:5000",
   "live_window_title_contains": "Movie Recording",
   "live_bank_roi_norm_xyxy": [0.0633, 0.6945, 0.9221, 0.8135],

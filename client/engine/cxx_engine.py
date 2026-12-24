@@ -43,11 +43,12 @@ def _ensure_loaded() -> ctypes.CDLL:
         raise RuntimeError(_LOAD_ERROR)
 
     try:
-        if (not _LIB.exists()) or (_LIB.stat().st_mtime < _SRC.stat().st_mtime):
+        if (not _LIB.exists()) or (_SRC.exists() and _LIB.stat().st_mtime < _SRC.stat().st_mtime):
             _compile_lib()
 
         lib = ctypes.CDLL(str(_LIB))
-        lib.bb_best_plan.argtypes = [
+        lib.bb_best_plan_v2.argtypes = [
+            ctypes.c_uint64,                        # search_seed
             ctypes.c_uint64,                        # board_bits
             ctypes.POINTER(ctypes.c_uint64),        # base_masks
             ctypes.POINTER(ctypes.c_int),           # hs
@@ -72,7 +73,7 @@ def _ensure_loaded() -> ctypes.CDLL:
             ctypes.POINTER(ctypes.c_int),           # out_row
             ctypes.POINTER(ctypes.c_int),           # out_col
         ]
-        lib.bb_best_plan.restype = ctypes.c_int
+        lib.bb_best_plan_v2.restype = ctypes.c_int
         _LIB_HANDLE = lib
         return lib
     except Exception as e:  # noqa: BLE001
@@ -89,6 +90,7 @@ def is_available() -> bool:
 
 
 def best_plan_cpp(
+    search_seed: int,
     board_bits: int,
     base_masks: list[int],
     hs: list[int],
@@ -126,7 +128,8 @@ def best_plan_cpp(
     out_row = (ctypes.c_int * 3)()
     out_col = (ctypes.c_int * 3)()
 
-    ok = lib.bb_best_plan(
+    ok = lib.bb_best_plan_v2(
+        ctypes.c_uint64(search_seed),
         ctypes.c_uint64(board_bits),
         c_masks,
         c_hs,

@@ -10,10 +10,10 @@ from client.auth.session_store import SessionData, SessionStore
 
 
 class AuthService:
-    def __init__(self, base_url: str):
-        self.client = BackendAuthClient(base_url=base_url)
-        self.store = SessionStore()
-        self.hwid = get_hwid()
+    def __init__(self, base_url: str, *, transport=None, store=None, hwid=None):
+        self.client = BackendAuthClient(base_url=base_url, transport=transport)
+        self.store = store if store is not None else SessionStore()
+        self.hwid = hwid if hwid is not None else get_hwid()
 
     @property
     def device_label(self) -> str:

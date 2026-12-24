@@ -1,0 +1,11 @@
+.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.coverage
+build/
+dist/
+benchmarks/results/
+engine/cxx/*.dylib
+engine/cxx/*.so
+engine/cxx/*.dll

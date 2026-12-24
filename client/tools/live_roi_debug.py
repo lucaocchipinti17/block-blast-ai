@@ -26,21 +26,12 @@ import numpy as np
 
 # Allow direct script execution: python client/tools/live_roi_debug.py
 if __package__ is None or __package__ == "":
-    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from client.vision.stream_capture import CaptureConfig, WindowCaptureLoop
 
 
-def parse_norm_roi(raw: str) -> Tuple[float, float, float, float]:
-    parts = [p.strip() for p in raw.split(",")]
-    if len(parts) != 4:
-        raise ValueError("ROI must be x0,y0,x1,y1")
-    x0, y0, x1, y1 = [float(p) for p in parts]
-    if not (0.0 <= x0 <= 1.0 and 0.0 <= y0 <= 1.0 and 0.0 <= x1 <= 1.0 and 0.0 <= y1 <= 1.0):
-        raise ValueError("ROI values must be in [0,1]")
-    if x1 <= x0 or y1 <= y0:
-        raise ValueError("ROI must satisfy x1>x0 and y1>y0")
-    return x0, y0, x1, y1
+from client.config.runtime import parse_norm_roi_xyxy as parse_norm_roi
 
 
 def bank_bbox_from_norm(frame_shape: tuple[int, int, int], roi: Tuple[float, float, float, float]) -> tuple[int, int, int, int]:

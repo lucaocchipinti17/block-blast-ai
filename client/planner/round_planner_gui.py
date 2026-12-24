@@ -5,7 +5,7 @@ round_planner_gui.py
 Tkinter GUI round planner for Block Blast, now gated by backend auth.
 
 Features:
-- Terminal login / re-login flow before the GUI opens
+- Offline development or HTTP authentication
 - Stored session restore and periodic backend validation
 - Editable current board (8x8) via click-to-toggle cells
 - Three piece editors (5x5) via click-to-toggle cells
@@ -17,12 +17,11 @@ Features:
 from __future__ import annotations
 
 import argparse
-import json
 import tkinter as tk
 import time
 import sys
 from tkinter import messagebox
-from dataclasses import dataclass
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
@@ -30,18 +29,22 @@ import numpy as np
 
 # Allow direct script execution: python client/planner/round_planner_gui.py
 if __package__ is None or __package__ == "":
-    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from client.auth.backend_client import BackendAuthError
 from client.auth.service import AuthService
 from client.auth.session_store import SessionData
-from client.core.board import Board
-from client.core.game import STREAK_CLEAR_WINDOW, calculate_score
-from client.vision.live_cv_bridge import LiveCVConfig, LiveCVPlanner
+from client.core.types import GameState, PlanStatus, RoundInput, RoundPlan
+from client.config.runtime import (
+    RUNTIME_CONFIG_PATH, load_runtime_config, parse_norm_roi_xyxy, format_norm_roi_xyxy,
+)
+from client.planner.service import PlanningService, RoundController
+from client.vision.parser import LiveCVConfig, LiveParser
+from client.engine.interface import HeuristicSolver
 from client.engine.model import HeuristicAgent
 from client.vision.piece_bank_detector import PieceBankDetectorConfig
 from client.vision.stream_capture import CaptureConfig
-from client.planner.piece_catalog import (
+from client.core.catalog import (
     PieceMeta,
     build_piece_catalog,
     footprint_from_grid,
@@ -50,153 +53,6 @@ from client.planner.piece_catalog import (
 
 PROFILE_MODES = ("auto", "safe", "balanced", "aggressive")
 VALIDATION_INTERVAL_MS = 15 * 60 * 1000
-
-
-@dataclass(frozen=True)
-class RoundSnapshot:
-    board: np.ndarray
-    score: int
-    streak: int
-    moves_since_clear: int
-    source_label: str
-
-
-def parse_norm_roi_xyxy(raw: str) -> tuple[float, float, float, float]:
-    parts = [p.strip() for p in raw.split(",")]
-    if len(parts) != 4:
-        raise ValueError("ROI must be 4 comma-separated floats: x0,y0,x1,y1")
-    vals = [float(p) for p in parts]
-    x0, y0, x1, y1 = vals
-    if not (0.0 <= x0 <= 1.0 and 0.0 <= y0 <= 1.0 and 0.0 <= x1 <= 1.0 and 0.0 <= y1 <= 1.0):
-        raise ValueError("ROI values must be in [0,1].")
-    if x1 <= x0 or y1 <= y0:
-        raise ValueError("ROI must satisfy x1>x0 and y1>y0.")
-    return x0, y0, x1, y1
-
-
-def derive_norm_roi_from_approx_abs(
-    window_xyxy: tuple[float, float, float, float],
-    roi_xyxy: tuple[float, float, float, float],
-    max_extent: float = 0.98,
-) -> tuple[float, float, float, float]:
-    wx0, wy0, wx1, wy1 = [float(v) for v in window_xyxy]
-    rx0, ry0, rx1, ry1 = [float(v) for v in roi_xyxy]
-
-    ww = max(1.0, wx1 - wx0)
-    wh = max(1.0, wy1 - wy0)
-
-    nx0 = (rx0 - wx0) / ww
-    ny0 = (ry0 - wy0) / wh
-    nx1 = (rx1 - wx0) / ww
-    ny1 = (ry1 - wy0) / wh
-
-    cx = 0.5 * (nx0 + nx1)
-    cy = 0.5 * (ny0 + ny1)
-    ex = abs(nx1 - nx0)
-    ey = abs(ny1 - ny0)
-
-    ex = float(np.clip(ex, 0.02, max_extent))
-    ey = float(np.clip(ey, 0.02, max_extent))
-
-    cx = float(np.clip(cx, ex * 0.5, 1.0 - ex * 0.5))
-    cy = float(np.clip(cy, ey * 0.5, 1.0 - ey * 0.5))
-
-    x0 = float(np.clip(cx - ex * 0.5, 0.0, 1.0))
-    y0 = float(np.clip(cy - ey * 0.5, 0.0, 1.0))
-    x1 = float(np.clip(cx + ex * 0.5, 0.0, 1.0))
-    y1 = float(np.clip(cy + ey * 0.5, 0.0, 1.0))
-
-    if x1 <= x0:
-        x1 = min(1.0, x0 + 0.05)
-    if y1 <= y0:
-        y1 = min(1.0, y0 + 0.05)
-    return x0, y0, x1, y1
-
-
-def format_norm_roi_xyxy(roi: tuple[float, float, float, float]) -> str:
-    return ",".join(f"{v:.4f}" for v in roi)
-
-
-DEFAULT_WINDOW_APPROX_XYXY = (1028.0, 25.0, 1439.0, 899.0)
-DEFAULT_BANK_ROI_APPROX_XYXY = (1054.0, 632.0, 1407.0, 736.0)
-DEFAULT_BANK_ROI_NORM = derive_norm_roi_from_approx_abs(
-    window_xyxy=DEFAULT_WINDOW_APPROX_XYXY,
-    roi_xyxy=DEFAULT_BANK_ROI_APPROX_XYXY,
-)
-
-RUNTIME_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "runtime_config.json"
-DEFAULT_RUNTIME_CONFIG = {
-    "auth_api_base_url": "http://127.0.0.1:5000",
-    "live_window_title_contains": "Movie Recording",
-    "live_bank_roi_norm_xyxy": DEFAULT_BANK_ROI_NORM,
-    "expected_cell_px": 20.0,
-    "capture_target_fps": 20.0,
-    "capture_window_refresh_sec": 1.0,
-    "live_trigger_keybind": "<F8>",
-}
-
-
-def _parse_norm_roi_config_value(raw: object) -> tuple[float, float, float, float]:
-    if isinstance(raw, str):
-        return parse_norm_roi_xyxy(raw)
-    if isinstance(raw, (list, tuple)) and len(raw) == 4:
-        return parse_norm_roi_xyxy(",".join(str(v) for v in raw))
-    raise ValueError("live_bank_roi_norm_xyxy must be 4 floats (list/tuple) or a comma-separated string.")
-
-
-def load_runtime_config(path: Path = RUNTIME_CONFIG_PATH) -> dict:
-    cfg = dict(DEFAULT_RUNTIME_CONFIG)
-    cfg["live_bank_roi_norm_xyxy"] = tuple(DEFAULT_RUNTIME_CONFIG["live_bank_roi_norm_xyxy"])
-
-    if not path.exists():
-        return cfg
-
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"Could not parse JSON from {path}: {exc}") from exc
-
-    if not isinstance(raw, dict):
-        raise RuntimeError(f"Runtime config at {path} must be a JSON object.")
-
-    api_base_url = raw.get("auth_api_base_url")
-    if api_base_url is not None:
-        api_base_url = str(api_base_url).strip()
-        if not api_base_url:
-            raise RuntimeError("auth_api_base_url must be a non-empty string.")
-        cfg["auth_api_base_url"] = api_base_url.rstrip("/")
-
-    title = raw.get("live_window_title_contains")
-    if title is not None:
-        if not isinstance(title, str) or not title.strip():
-            raise RuntimeError("live_window_title_contains must be a non-empty string.")
-        cfg["live_window_title_contains"] = title.strip()
-
-    roi_val = raw.get("live_bank_roi_norm_xyxy")
-    if roi_val is not None:
-        cfg["live_bank_roi_norm_xyxy"] = _parse_norm_roi_config_value(roi_val)
-
-    for key in ("expected_cell_px", "capture_target_fps", "capture_window_refresh_sec"):
-        if key not in raw:
-            continue
-        try:
-            val = float(raw[key])
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"{key} must be numeric: {exc}") from exc
-        if val <= 0:
-            raise RuntimeError(f"{key} must be > 0.")
-        cfg[key] = val
-
-    trigger_key = raw.get("live_trigger_keybind")
-    if trigger_key is not None:
-        if not isinstance(trigger_key, str) or not trigger_key.strip():
-            raise RuntimeError("live_trigger_keybind must be a non-empty string (e.g. '<F8>' or '<Return>').")
-        trigger_norm = trigger_key.strip()
-        if not (trigger_norm.startswith("<") and trigger_norm.endswith(">")):
-            trigger_norm = f"<{trigger_norm}>"
-        cfg["live_trigger_keybind"] = trigger_norm
-
-    return cfg
 
 
 class AuthDialog(tk.Toplevel):
@@ -208,11 +64,12 @@ class AuthDialog(tk.Toplevel):
 
         self.title("Block Blast Login")
         self.resizable(False, False)
-        self.transient(parent)
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW", self._cancel)
 
         self.note_var = tk.StringVar(value=note or "Sign in to continue.")
+        if auth_service.client.base_url == "https://offline.invalid":
+            self.note_var.set(self.note_var.get() + " Offline demo. Use dummy credentials only.")
         self.status_var = tk.StringVar(value="")
         self.email_var = tk.StringVar()
         self.password_var = tk.StringVar()
@@ -478,33 +335,17 @@ class PlannerGUI(tk.Tk):
 
         _, self.by_key = build_piece_catalog()
         self.agent = HeuristicAgent()
-        self.board = Board()
-        self.score = 0
-        self.streak = 0
-        self.moves_since_clear = STREAK_CLEAR_WINDOW
-        self.last_round_snapshot: Optional[RoundSnapshot] = None
+        self.controller = RoundController()
 
         self.timer_total_seconds = 6 * 60
         self.timer_remaining_seconds = self.timer_total_seconds
         self.timer_running = False
         self.timer_job: Optional[str] = None
         self.timer_end_monotonic: Optional[float] = None
-        self.live_planner: Optional[LiveCVPlanner] = None
+        self.live_parser: Optional[LiveParser] = None
         self.validation_job: Optional[str] = None
         self.session: Optional[SessionData] = session
-        self.reauth_required = False
-        self.reauth_message = ""
-
-        try:
-            self.runtime_config = load_runtime_config()
-        except Exception as exc:  # noqa: BLE001
-            self.runtime_config = dict(DEFAULT_RUNTIME_CONFIG)
-            self.runtime_config["live_bank_roi_norm_xyxy"] = tuple(DEFAULT_RUNTIME_CONFIG["live_bank_roi_norm_xyxy"])
-            messagebox.showwarning(
-                "Runtime Config",
-                f"Failed to load {RUNTIME_CONFIG_PATH.name}; using defaults.\n\n{exc}",
-            )
-
+        self.runtime_config = load_runtime_config()
         self.auth_service = auth_service
 
         self.live_window_title_var = tk.StringVar(value=str(self.runtime_config["live_window_title_contains"]))
@@ -635,8 +476,6 @@ class PlannerGUI(tk.Tk):
 
     def _set_session(self, session: SessionData) -> None:
         self.session = session
-        self.reauth_required = False
-        self.reauth_message = ""
         license_label = session.license_type or "license"
         if session.license_expires_at:
             license_label = f"{license_label} until {session.license_expires_at[:16]}"
@@ -694,7 +533,7 @@ class PlannerGUI(tk.Tk):
             self.validation_job = None
 
     def _clear_board(self) -> None:
-        self.board = Board()
+        self.controller.state = replace(self.controller.state, board=GameState().board)
         self._sync_board_view()
         self.status_var.set("Board cleared.")
 
@@ -711,25 +550,17 @@ class PlannerGUI(tk.Tk):
             self.undo_cycle_btn.configure(state=state)
 
     def _undo_last_cycle(self) -> None:
-        snap = self.last_round_snapshot
-        if snap is None:
-            self.status_var.set("No cycle to undo.")
-            return
-
-        self.board = Board(snap.board.copy())
-        self.score = int(snap.score)
-        self.streak = int(snap.streak)
-        self.moves_since_clear = int(snap.moves_since_clear)
-        for p in self.move_panels:
-            p.reset()
+        self.controller.undo()
+        for panel in self.move_panels:
+            panel.reset()
         self._sync_board_view()
-        self.last_round_snapshot = None
         self._set_undo_available(False)
-        self.status_var.set(f"Undid last cycle ({snap.source_label}).")
+        self.status_var.set("Undid last cycle.")
 
     def _sync_board_view(self) -> None:
-        self.board_view.set_data(self.board.board)
-        self.score_var.set(f"Score: {self.score}   Streak: {self.streak}")
+        state = self.controller.state
+        self.board_view.set_data(np.asarray(state.board))
+        self.score_var.set(f"Score: {state.score}   Streak: {state.streak}")
         self._refresh_profile_label()
 
     @staticmethod
@@ -818,16 +649,6 @@ class PlannerGUI(tk.Tk):
             chosen.append(matches[0])
         return chosen
 
-    def _paint_preview(self, panel: MovePreviewPanel, piece: np.ndarray, row: int, col: int) -> None:
-        arr = self.board.board.copy()
-        cells, _, _ = Board.get_footprint(piece)
-        for dr, dc in cells:
-            rr = row + int(dr)
-            cc = col + int(dc)
-            if 0 <= rr < 8 and 0 <= cc < 8:
-                arr[rr, cc] = 2
-        panel.preview.set_data(arr)
-
     def _attach_live_stream(self) -> None:
         title = self.live_window_title_var.get().strip()
         if not title:
@@ -854,8 +675,8 @@ class PlannerGUI(tk.Tk):
                     expected_cell_px=self.live_expected_cell_px,
                 ),
             )
-            self.live_planner = LiveCVPlanner(config=cfg, agent=self.agent)
-            self.live_planner.start()
+            self.live_parser = LiveParser(cfg)
+            self.live_parser.start()
             self.live_status_var.set(
                 f"Live stream: attached (title~'{title}', roi={format_norm_roi_xyxy(roi)})"
             )
@@ -863,145 +684,77 @@ class PlannerGUI(tk.Tk):
                 f"Live capture attached. Press {self.live_trigger_keybind} to capture/recognize/evaluate."
             )
         except Exception as exc:  # noqa: BLE001
-            self.live_planner = None
+            self.live_parser = None
             messagebox.showerror("Live Stream", f"Failed to attach stream: {exc}")
 
     def _detach_live_stream(self) -> None:
-        if self.live_planner is not None:
+        if self.live_parser is not None:
             try:
-                self.live_planner.stop()
+                self.live_parser.stop()
             except Exception:  # noqa: BLE001
                 pass
-        self.live_planner = None
+        self.live_parser = None
         self.live_status_var.set("Live stream: detached")
 
     def _on_live_trigger(self, event=None) -> None:  # noqa: ANN001
-        if self.live_planner is None:
+        if self.session is None or self.live_parser is None:
             return
 
-        self.board = Board(self.board_view.get_data())
-        active_profile = self._refresh_profile_label()
         try:
-            result = self.live_planner.process_once(
-                self.board,
-                streak=self.streak,
-                moves_since_clear=self.moves_since_clear,
-                profile=active_profile,
-            )
-        except Exception as exc:  # noqa: BLE001
+            result = self.live_parser.process_once()
+        except Exception as exc:
             self.status_var.set(f"Live cycle failed: {exc}")
             return
 
-        resolved: List[PieceMeta] = []
-        for i, det in enumerate(result.detection.pieces):
-            self.panels[i].editor.set_data(det.piece_array_5x5.astype(np.int8))
-            display_name = det.name or f"UNKNOWN_P{i + 1}"
-            meta = PieceMeta(
-                name=display_name,
-                piece=det.piece_array_5x5.astype(np.int8),
-                key=det.key or "",
-                height=int(det.tight_matrix.shape[0]),
-                width=int(det.tight_matrix.shape[1]),
-                cells=int(det.tight_matrix.sum()),
-            )
-            resolved.append(meta)
-
+        for det in result.pieces:
+            self.panels[det.slot_idx].editor.set_data(det.piece_array_5x5)
         self._run_round(
-            resolved=resolved,
-            active_profile=active_profile,
-            source_label=f"cv {result.total_ms:.0f}ms",
-            clear_inputs=False,
+            [det.piece_array_5x5 for det in result.pieces],
+            [det.name or "Unknown" for det in result.pieces],
+            f"cv {result.processing_ms:.0f}ms",
         )
 
-    def _run_round(
-        self,
-        resolved: List[PieceMeta],
-        active_profile: str,
-        source_label: str,
-        clear_inputs: bool = True,
-    ) -> None:
-        pre_round_snapshot = RoundSnapshot(
-            board=self.board.board.copy(),
-            score=int(self.score),
-            streak=int(self.streak),
-            moves_since_clear=int(self.moves_since_clear),
-            source_label=source_label,
-        )
-
-        piece_bank = [m.piece.copy() for m in resolved]
-        used = [False, False, False]
-
-        if self.board.is_game_over(piece_bank):
-            self.status_var.set("No valid move exists for this 3-piece set.")
-            for p in self.move_panels:
-                p.reset()
+    def _run_round(self, pieces, names, source: str) -> None:
+        profile = self._refresh_profile_label()
+        state = replace(self.controller.state, board=self.board_view.get_data())
+        service = PlanningService(HeuristicSolver(self.agent, profile))
+        try:
+            plan = service.plan(RoundInput(state, tuple(pieces)))
+        except ValueError as exc:
+            self.status_var.set(str(exc))
             return
+        self.controller.state = state
+        self.controller.commit(plan)
+        self._render_plan(plan, names, source, profile)
 
-        plan = self.agent.best_plan(
-            self.board,
-            piece_bank,
-            used,
-            self.streak,
-            moves_since_clear=self.moves_since_clear,
-            profile=active_profile,
-        )
-        if not plan:
-            self.status_var.set("Agent could not find a valid plan.")
-            for p in self.move_panels:
-                p.reset()
-            return
-
-        for p in self.move_panels:
-            p.reset()
-
-        lines_out: List[str] = []
-        for move_no, (piece_idx, row, col) in enumerate(plan, start=1):
-            panel = self.move_panels[move_no - 1]
-            piece = piece_bank[piece_idx]
-            valid = self.board.valid_moves(piece)
-            if (row, col) not in valid:
-                self.status_var.set(f"Move {move_no} became invalid; stopped.")
-                break
-
-            panel.set_piece_info(f"piece: P{piece_idx + 1} ({resolved[piece_idx].name})")
-            self._paint_preview(panel, piece, row, col)
-
-            cells, _, _ = Board.get_footprint(piece)
-            lines = self.board.apply_move(piece, row, col)
-            pts, self.streak, self.moves_since_clear = calculate_score(
-                len(cells),
-                lines,
-                self.streak,
-                self.moves_since_clear,
-            )
-            self.score += pts
-
-            lines_out.append(f"Move {move_no}: (P{piece_idx + 1}), ({row + 1}, {col + 1})")
-
-        if lines_out and clear_inputs:
-            for p in self.panels:
-                p.clear()
-
+    def _render_plan(self, plan: RoundPlan, names, source: str, profile: str) -> None:
+        for panel in self.move_panels:
+            panel.reset()
+        labels = []
+        for number, move in enumerate(plan.moves, 1):
+            panel = self.move_panels[number - 1]
+            p = move.placement
+            panel.set_piece_info(f"piece: P{p.piece_index + 1} ({names[p.piece_index]})")
+            grid = np.array(move.state_before.board, dtype=np.int8)
+            for cell in move.occupied_cells:
+                grid[cell] = 2
+            panel.preview.set_data(grid)
+            labels.append(f"Move {number}: (P{p.piece_index + 1}), ({p.row + 1}, {p.col + 1})")
+        if plan.status == PlanStatus.GAME_OVER:
+            labels.append("Game over")
+        if source == "manual" and plan.moves:
+            for panel in self.panels:
+                panel.clear()
         self._sync_board_view()
-        if lines_out:
-            self.last_round_snapshot = pre_round_snapshot
-            self._set_undo_available(True)
-            self.status_var.set(f"{source_label} | profile={active_profile} | " + " | ".join(lines_out))
-        else:
-            self.status_var.set("No moves applied.")
+        self._set_undo_available(self.controller.previous is not None)
+        self.status_var.set(f"{source} | profile={profile} | " + " | ".join(labels))
 
     def _submit(self) -> None:
-        self.board = Board(self.board_view.get_data())
-
-        resolved = self._resolve_pieces()
-        if resolved is None:
-            return
-
-        active_profile = self._refresh_profile_label()
-        self._run_round(resolved=resolved, active_profile=active_profile, source_label="manual", clear_inputs=True)
+        chosen = self._resolve_pieces()
+        if chosen:
+            self._run_round([m.piece for m in chosen], [m.name for m in chosen], "manual")
 
     def _on_close(self) -> None:
-        self.reauth_required = False
         self._cancel_validation_job()
         self._cancel_timer_job()
         self._detach_live_stream()
@@ -1016,17 +769,16 @@ def main() -> None:
         default="auto",
         help="Planning profile mode: auto (timer-based) or force one profile.",
     )
+    parser.add_argument("--show-login", action="store_true", help="Exercise offline login")
     args = parser.parse_args()
-    try:
-        runtime_config = load_runtime_config()
-    except Exception:
-        runtime_config = dict(DEFAULT_RUNTIME_CONFIG)
-        runtime_config["live_bank_roi_norm_xyxy"] = tuple(DEFAULT_RUNTIME_CONFIG["live_bank_roi_norm_xyxy"])
-    auth_service = AuthService(base_url=str(runtime_config["auth_api_base_url"]))
-    try:
+    config = load_runtime_config()
+    if getattr(sys, "frozen", False) or config["auth_mode"] == "http":
+        auth_service = AuthService(config["auth_api_base_url"])
         session = auth_service.restore_session()
-    except Exception:
-        session = None
+    else:
+        from client.auth.stub import offline_service
+        auth_service = offline_service()
+        session = None if args.show_login else auth_service.login("demo@example.test", "demo")
     app = PlannerGUI(profile_mode=args.profile, auth_service=auth_service, session=session)
     app.mainloop()
 

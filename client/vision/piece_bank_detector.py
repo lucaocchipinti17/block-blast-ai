@@ -14,13 +14,11 @@ No image templates or manual labels are used:
 from __future__ import annotations
 
 from dataclasses import dataclass
-import re
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from client.core.board import Board
-from client.core.pieces import ALL_PIECES
+from client.core.catalog import build_piece_catalog, key_from_matrix
 
 try:
     import cv2
@@ -85,21 +83,9 @@ def _require_cv2() -> None:
         raise RuntimeError("opencv-python is required. Install with: pip install opencv-python")
 
 
-def _footprint_key_from_array(piece: np.ndarray) -> str:
-    cells, h, w = Board.get_footprint(piece)
-    fp = np.zeros((h, w), dtype=np.uint8)
-    for r, c in cells:
-        fp[int(r), int(c)] = 1
-    return "/".join("".join("1" if int(v) else "0" for v in row) for row in fp)
-
-
 def _grid_from_key(key: str) -> np.ndarray:
     rows = key.split("/")
     return np.array([[1 if c == "1" else 0 for c in row] for row in rows], dtype=np.uint8)
-
-
-def _matrix_key(mat: np.ndarray) -> str:
-    return "/".join("".join("1" if int(v) else "0" for v in row) for row in mat)
 
 
 def _trim_binary(mat: np.ndarray) -> np.ndarray:
@@ -170,20 +156,8 @@ class PieceBankDetector:
         _require_cv2()
         self.cfg = config
 
-        self.key_to_names: Dict[str, List[str]] = {}
-        for name, piece in sorted(ALL_PIECES.items()):
-            key = _footprint_key_from_array(piece)
-            self.key_to_names.setdefault(key, []).append(name)
-
-        def alias_rank(name: str) -> tuple[int, str]:
-            # Prefer non-I-angle aliases, then alphabetical.
-            if re.match(r"^I\d+_(0|90|180|270)$", name):
-                return (1, name)
-            return (0, name)
-
-        for key in self.key_to_names:
-            self.key_to_names[key].sort(key=alias_rank)
-
+        _, catalog = build_piece_catalog()
+        self.key_to_names = {k: [m.name for m in entries] for k, entries in catalog.items()}
         self.key_to_grid = {k: _grid_from_key(k) for k in self.key_to_names}
 
     def detect_piece_bank(self, frame_bgr: np.ndarray) -> PieceBankDetection:
@@ -194,7 +168,7 @@ class PieceBankDetector:
         pieces: List[DetectedPiece] = []
 
         debug_frame = frame_bgr.copy() if self.cfg.debug_visuals else None
-        for slot_idx, bbox in enumerate(slot_bboxes, start=1):
+        for slot_idx, bbox in enumerate(slot_bboxes):
             x, y, w, h = bbox
             slot = frame_bgr[y : y + h, x : x + w]
             det = self._detect_slot(slot, slot_idx=slot_idx, bbox=bbox)
@@ -203,7 +177,7 @@ class PieceBankDetector:
             if debug_frame is not None:
                 color = (70, 220, 70) if det.name is not None else (60, 60, 240)
                 cv2.rectangle(debug_frame, (x, y), (x + w, y + h), color, 2)
-                label = f"P{slot_idx}: {det.name or 'UNKNOWN'} {det.confidence:.2f}"
+                label = f"P{slot_idx + 1}: {det.name or 'UNKNOWN'} {det.confidence:.2f}"
                 cv2.putText(
                     debug_frame,
                     label,
@@ -278,7 +252,7 @@ class PieceBankDetector:
             det = self._candidate_from_occupancy(occ, slot_idx=slot_idx, bbox=bbox)
             if det is None or det.name is None:
                 return
-            key = _matrix_key(det.tight_matrix)
+            key = key_from_matrix(det.tight_matrix)
             prev = candidates_by_key.get(key)
             if prev is None:
                 candidates_by_key[key] = (det, int(added_cells))
@@ -289,6 +263,16 @@ class PieceBankDetector:
                 return
             if int(added_cells) == int(prev_added) and det.confidence > prev_det.confidence:
                 candidates_by_key[key] = (det, int(added_cells))
+
+        # A solid rectangle can merge all cells into a single component.
+        if mask_bbox:
+            x, y, w, h = mask_bbox
+            cols, rows = round(w / expected), round(h / expected)
+            if (1 <= rows <= 5 and 1 <= cols <= 5
+                    and abs(cols * expected - w) <= expected * 0.1
+                    and abs(rows * expected - h) <= expected * 0.1
+                    and mask[y:y+h, x:x+w].all()):
+                register_candidate(np.ones((rows, cols), dtype=np.uint8))
 
         # Path A: cell-size-aware extraction (uses known single-cell pixel size).
         cell_aware_occ = self._cell_aware_occupancy(slot_bgr, mask)
@@ -749,7 +733,7 @@ class PieceBankDetector:
         if base_cells <= 0 or base_cells >= 9:
             return []
 
-        seen = {_matrix_key(tight)}
+        seen = {key_from_matrix(tight)}
         frontier = [tight]
         out: List[np.ndarray] = []
 
@@ -775,7 +759,7 @@ class PieceBankDetector:
                             continue
                         if int(cand_tight.sum()) > 9:
                             continue
-                        key = _matrix_key(cand_tight)
+                        key = key_from_matrix(cand_tight)
                         if key in seen:
                             continue
                         seen.add(key)
@@ -899,7 +883,7 @@ class PieceBankDetector:
         return occ.astype(np.uint8)
 
     def _match_tight_matrix(self, tight: np.ndarray) -> tuple[Optional[str], Optional[str], float]:
-        key = _matrix_key(tight)
+        key = key_from_matrix(tight)
         if key in self.key_to_names:
             name = self.key_to_names[key][0]
             return name, key, 0.99

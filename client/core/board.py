@@ -127,34 +127,18 @@ class Board:
 
         return moves
 
-    def apply_move(
+    def apply_move(self, piece: np.ndarray, row: int, col: int, piece_id: int = 1) -> int:
+        rows, cols = self.apply_with_clears(piece, row, col, piece_id)
+        return len(rows) + len(cols)
+
+    def apply_with_clears(
         self,
         piece: np.ndarray,
         row: int,
         col: int,
         piece_id: int = 1,
-    ) -> int:
-        """
-        Place the piece on the board in-place and clear any completed lines.
-
-        Parameters
-        ----------
-        piece : np.ndarray, shape (5, 5)
-        row, col : int
-            Top-left of the effective bounding box on the board.
-        piece_id : int
-            Value written to filled cells (default 1; use color IDs for multi-piece).
-
-        Returns
-        -------
-        int
-            Number of lines cleared.
-
-        Raises
-        ------
-        ValueError
-            If (row, col) is not a valid placement for this piece.
-        """
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Place once and report simultaneous row and column clears."""
         if (row, col) not in self.valid_moves(piece):
             raise ValueError(
                 f"({row}, {col}) is not a valid placement for this piece."
@@ -167,23 +151,13 @@ class Board:
         self.board[rs, cs] = piece_id
 
         # Clear completed rows and columns
-        return self._clear_lines()
-
-    def _clear_lines(self) -> int:
-        """
-        Clear any fully occupied rows and columns (Block Blast rules).
-        Both are cleared simultaneously — a cell at the intersection of a full
-        row AND full column is still only cleared once.
-
-        Returns the number of lines cleared.
-        """
         full_rows = np.where(self.board.all(axis=1))[0]
         full_cols = np.where(self.board.all(axis=0))[0]
 
         self.board[full_rows, :] = 0
         self.board[:, full_cols] = 0
 
-        return len(full_rows) + len(full_cols)
+        return tuple(map(int, full_rows)), tuple(map(int, full_cols))
 
     # ── Convenience ───────────────────────────────────────────────────────────
 
@@ -204,96 +178,3 @@ class Board:
 
 
 # ── Example ───────────────────────────────────────────────────────────────────
-
-if __name__ == "__main__":
-    # L-shaped piece in a 5×5 padded array
-    L_PIECE = np.array([
-        [0, 0, 0, 0, 0],
-        [0, 1, 0, 0, 0],
-        [0, 1, 0, 0, 0],
-        [0, 1, 1, 0, 0],
-        [0, 0, 0, 0, 0],
-    ], dtype=np.int8)
-
-    # 1×3 horizontal piece
-    H3_PIECE = np.array([
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 1, 1, 1, 0],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-    ], dtype=np.int8)
-
-    board = Board()
-    while True:
-        print(board)
-        p = input("Select next piece, 0 for L, 1 for H3")
-        piece = None
-        if (p == "0"):
-            piece = L_PIECE
-        else:
-            piece = H3_PIECE
-        valid_move = False
-        row, col = None, None
-        while (not valid_move):
-            row = input("select top left row (1-indexed)")
-            col = input("select top left col (1-indexed)")
-            row = int(row) - 1
-            col = int(col) - 1
-            try:
-                board.apply_move(piece, row, col)
-                valid_move = True
-            except ValueError:
-                print("Invalid index")
-        if board.is_game_over([L_PIECE, H3_PIECE]):
-            print("Game Over")
-            break
-                
-        
-        
-        
-            
-
-    # # ── Show footprint extraction ─────────────────────────────────────────────
-    # cells, bbox_rows, bbox_cols = Board.get_footprint(L_PIECE)
-    # print("L-piece footprint:")
-    # print(f"  Bounding box : {bbox_rows}×{bbox_cols}")
-    # print(f"  Filled cells : {cells.tolist()}")
-    # print()
-
-    # # ── Valid moves ───────────────────────────────────────────────────────────
-    # moves = board.valid_moves(L_PIECE)
-    # print(f"Valid placements for L-piece on empty board: {len(moves)}")
-    # print(f"  First 5: {moves[:5]}")
-    # print(f"  Last  5: {moves[-5:]}")
-    # print()
-
-    # # ── Apply a placement ─────────────────────────────────────────────────────
-    # board2, cleared = board.apply_move(L_PIECE, row=0, col=0)
-    # print(f"After placing L-piece at (0,0) — lines cleared: {cleared}")
-    # print(board2)
-    # print()
-
-    # # ── Set up a scenario where a line will clear ─────────────────────────────
-    # # Fill row 7 manually except col 0, then place a 1×1 to complete it
-    # board3 = Board()
-    # board3.board[7, 1:] = 1   # row 7 cols 1-7 filled
-
-    # ONE_PIECE = np.array([
-    #     [0, 0, 0, 0, 0],
-    #     [0, 0, 0, 0, 0],
-    #     [0, 0, 1, 0, 0],
-    #     [0, 0, 0, 0, 0],
-    #     [0, 0, 0, 0, 0],
-    # ], dtype=np.int8)
-
-    # print("Board before completing row 7:")
-    # print(board3)
-    # board4, cleared = board3.apply_move(ONE_PIECE, row=7, col=0)
-    # print(f"\nAfter placing 1×1 at (7,0) — lines cleared: {cleared}")
-    # print(board4)
-
-    # # ── Game over check ───────────────────────────────────────────────────────
-    # full_board = Board(np.ones((8, 8), dtype=np.int8))
-    # print(f"\nGame over on full board: {full_board.is_game_over([L_PIECE, H3_PIECE])}")
-    # print(f"Game over on empty board: {board.is_game_over([L_PIECE, H3_PIECE])}")

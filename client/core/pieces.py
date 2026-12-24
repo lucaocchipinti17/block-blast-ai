@@ -438,18 +438,3 @@ ALL_PIECES: Dict[str, np.ndarray] = {
     "BIG_L_180": BIG_L_180,
     "BIG_L_270": BIG_L_270,
 }
-
-
-# ── Debug printer ─────────────────────────────────────────────────────────────
-
-def print_piece(name: str, piece: np.ndarray):
-    print(f"{name}:")
-    for row in piece:
-        print("  " + "".join("█" if c else "·" for c in row))
-    print()
-
-
-if __name__ == "__main__":
-    for name, piece in ALL_PIECES.items():
-        print_piece(name, piece)
-    print(f"Total pieces defined: {len(ALL_PIECES)}")

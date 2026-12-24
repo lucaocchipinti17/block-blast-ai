@@ -25,8 +25,20 @@ class ValidationResult:
     heartbeat_interval_seconds: int = 900
 
 
+class HttpTransport:
+    def send(self, request: Request) -> tuple[int, bytes]:
+        try:
+            with urlopen(request, timeout=10) as response:
+                return response.status, response.read()
+        except HTTPError as exc:
+            return exc.code, exc.read()
+        except (URLError, OSError) as exc:
+            raise BackendAuthError(f"Could not reach auth server: {exc}") from exc
+
+
 class BackendAuthClient:
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, transport=None):
+        self.transport = transport or HttpTransport()
         self.base_url = base_url.rstrip("/")
 
     def health(self) -> dict[str, Any]:
@@ -118,21 +130,16 @@ class BackendAuthClient:
             headers=headers,
         )
 
+        status, body = self.transport.send(req)
         try:
-            with urlopen(req, timeout=10) as response:
-                raw = response.read().decode("utf-8")
-                data = json.loads(raw) if raw else {}
-        except HTTPError as exc:
-            raise self._to_error(exc) from exc
-        except URLError as exc:
-            raise BackendAuthError(f"Could not reach auth server: {exc.reason}") from exc
-        except json.JSONDecodeError as exc:
-            raise BackendAuthError("Auth server returned invalid JSON.") from exc
-
+            data = json.loads(body) if body else {}
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise BackendAuthError("Auth server returned invalid JSON.", status) from exc
         if not isinstance(data, dict):
-            raise BackendAuthError("Auth server returned an invalid response.")
-        if data.get("ok") is False:
-            raise BackendAuthError(str(data.get("error", "Auth request failed.")))
+            raise BackendAuthError("Auth server returned an invalid response.", status)
+        if not 200 <= status < 300 or data.get("ok") is False:
+            message = data.get("error") or data.get("message") or f"HTTP {status}"
+            raise BackendAuthError(str(message), status)
         return data
 
     def _session_from_response(self, *, email: str, response: dict[str, Any]) -> SessionData:
@@ -145,15 +152,3 @@ class BackendAuthClient:
             license_expires_at=str(license_payload.get("expires_at", "") or ""),
             heartbeat_interval_seconds=int(response.get("heartbeat_interval_seconds", 900) or 900),
         )
-
-    def _to_error(self, exc: HTTPError) -> BackendAuthError:
-        status = getattr(exc, "code", 0) or 0
-        try:
-            payload = json.loads(exc.read().decode("utf-8"))
-        except Exception:  # noqa: BLE001
-            payload = None
-        if isinstance(payload, dict):
-            message = str(payload.get("error") or payload.get("message") or f"HTTP {status}")
-        else:
-            message = f"HTTP {status}"
-        return BackendAuthError(message, status_code=status)
