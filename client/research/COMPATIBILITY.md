@@ -10,7 +10,7 @@
 | iOS 17.4–26 | [Mirract](https://github.com/RayrenSX/iPhoneMirror) and [upstream issue 2151](https://github.com/doronz88/pymobiledevice3/issues/2151) | Conditional touch reports. The maintainer reports that the display service sends no video frames on iOS 26 and earlier, even when touch works. Test service availability independently. |
 | iOS 27+ | Same upstream issue | Candidate for native developer video. Check actual device, DDI, service list, stream frames and touch delivery independently. |
 | Windows | [Appium non-macOS hosts](https://appium.github.io/appium-xcuitest-driver/latest/guides/non-macos-hosts/) | Limited support with preinstalled or externally managed WDA, explicit device and OS selection. Build and sign on a Mac. Validate Apple USB connectivity and forwarding separately. |
-| Physical phone | iPhone16,1 · iOS 18.6.2 (22G100) | USB trust confirmed. 1179 × 2556 pixels at 3×, portrait. Developer Mode disabled, no mounted DDI. HID, gesture delivery, reconnect, capture and CPU remain unverified. |
+| Physical phone | iPhone16,1 · iOS 18.6.2 (22G100) | USB trust confirmed. 1179 × 2556 pixels at 3×, portrait. Developer Mode enabled. Both HID services appeared after mounting 27C47. Indigo connected. Gesture delivery, reconnect, capture and CPU remain unverified. |
 
 The most important distinction is between being able to open a tunnel and being able to deliver a touch. A newer DDI may expose a service that the installed OS cannot use fully. A successful Safari test would establish browser event delivery only. A game may use different gesture recognizers, timing, drag offsets and coordinate transforms. Triumph compatibility remains unknown and its rules independently restrict use.
 
