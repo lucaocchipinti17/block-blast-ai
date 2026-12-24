@@ -55,6 +55,12 @@ The screenshot arguments refer to private local captures, excluded from the repo
 
 For independent validation, freeze calibration and test held-out rounds with all shapes, duplicates, edges, clears, animation frames and different loads. Compare against simulator ground truth when available. Count incorrect accepted states, rejected valid frames, wrong releases, verified placements and timeouts separately. Require consecutive fresh stable frames before pickup. Check the observed lifted footprint against the target cell centers immediately before release. If a valid cancellation path has been tested, cancel uncertain drops. After release compare every cell against state_after and confirm tray consumption or refill. Stop on any mismatch without replaying a gesture. This replay only evaluates settled frames and does not implement live release control.
 
+## Seven-frame pickup calibration
+
+On 1179 × 2556 captures, the enlarged pitch measured 129 px versus 130 px for the board. Bounding-box centers in input order were (589.5, 1691.5), (231.5, 1691.5), (947.5, 1691.5), (581.5, 1685.5), (231, 1691.5), (231.5, 1691.5), (947.5, 1691.5). The original brightness cutoff of 205 missed the two green examples. The runner now fits the actual visible cell centers around the expected slot position, with a value threshold of 140. The piece center in the middle 3×3 example deviates by (−8, −6) px. Widths four and five were absent.
+
+The offline lateral check copied lifted cell interiors from the supplied images onto a blank background at every legal column at horizontal errors of −52, 0 and +52 px. All 144 measured translations were within 3 px of the injected error. This measures localization on synthetic placements. It does not measure phone movement or accuracy on crowded boards. The runner logs desired travel and measured errors in pixels, estimates movement gain separately per axis during correction and requires alignment within 19 px per axis before intentional release.
+
 ## Remaining physical trials
 
 Run [setup](SETUP.md) and record model, iOS version/build, actual DDI build, screen mode, orientation, host, cable and package versions. Exclude serials, URLs, pair records, credentials and raw device dumps. Record elapsed onboarding time and each manual approval. Use a new session for each cold connection.

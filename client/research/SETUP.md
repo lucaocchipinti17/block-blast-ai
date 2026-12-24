@@ -20,6 +20,15 @@ Discovery requires exactly one USB device. Use a data cable, unlock the phone an
 2. If Developer Mode is off, obtain approval for the security change and restart. Follow [Apple's Developer Mode procedure](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/). Confirm after reboot and unlock.
 3. If no compatible image is mounted, request approval for image installation and personalization. The [upstream recipes](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/cli-recipes.md) describe `pymobiledevice3 mounter auto-mount` with internet access. On iOS 27 the tool installs a cryptex. Reinspect after reboot. Do not replace or remove an existing image automatically. See [troubleshooting](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/troubleshooting.md).
 
+## Supervised simulator rounds
+
+On this Mac double-click **Run Round.command** or run `.venv/bin/python round_runner.py` from client/research. Use the existing research environment with requirements.txt installed. The runner uses USB for both screenshots and input. It requires the calibrated 1179 × 2556 portrait layout and dark theme. Keep your authorized simulator in front throughout. The runner checks screen content and geometry but cannot enforce app identity.
+
+1. Choose **Reset game state** at the start of a new game. Open a full tray, then **Capture round**. Compare the screenshot with the board and three editable grids. Click cells to toggle them. Resolve any orange unknown cells.
+2. **Confirm pieces and place 3** runs the balanced solver. Confirmed grids determine pickup and planning. A fresh screenshot checks that the reviewed screen is still current. The runner estimates the enlarged center from piece height and measures the lift before moving. The runner uses a separate visual check for lifted cells and two matching settled board observations per move.
+3. **Stop** requests a pause. For an unaligned piece the runner attempts to return it to its original position before release. A disconnect or rejected drop may leave an incomplete round. Inspect the phone before continuing. The runner requires a full tray to start and cannot resume a partial tray.
+4. Review the final screenshot, adjust the board if needed and choose **Confirm final board**. Capture the next tray manually. Score and streak are held in memory while observations match the predicted board. Corrections that change the board or restarting the runner reset those counters.
+
 ## Controlled input
 
 Use the Mac's private LAN IPv4 address in place of MAC_IP. USB carries developer input. The LAN is used only for the test page and receipt telemetry. The temporary server uses a random path and plain HTTP. Keep the URL private and close the tab after testing.

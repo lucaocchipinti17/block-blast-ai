@@ -1,1 +1,4 @@
 pymobiledevice3==11.83.2
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
