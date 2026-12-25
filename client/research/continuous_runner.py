@@ -18,6 +18,7 @@ from round_runner import (
 )
 
 
+from screen_geometry import REFERENCE_WIDTH, reference_frame
 from client.core.board import Board
 from client.core.rules import calculate_score
 from client.core.types import Placement, PlannedMove
@@ -29,7 +30,7 @@ _, CATALOG = build_piece_catalog()
 
 def fast_tray(frame, threshold=140, *, partial=False):
     """Read centered 57-pixel lattices from the calibrated tray."""
-    crop = frame[1775:2090]
+    crop = reference_frame(frame)[1775:2090]
     mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (0, 36, threshold), (180, 255, 255))
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
     points = [[] for _ in TRAY_CENTERS]
@@ -39,7 +40,7 @@ def fast_tray(frame, threshold=140, *, partial=False):
         if not (49 <= w <= 61 and 49 <= h <= 61 and area > .75 * w * h):
             return None
         cx = x + w / 2
-        points[int(cx // 393)].append((cx, y + h / 2 + 1775))
+        points[int(cx // (REFERENCE_WIDTH / 3))].append((cx, y + h / 2 + 1775))
     result = []
     for group, center in zip(points, TRAY_CENTERS):
         if not group:
@@ -240,6 +241,7 @@ async def play(capture, hid, stop, messages, progress):
                 trace["capture_ms"].append(round((time.monotonic() - start) * 1000, 1))
                 return frame
 
+            timed_capture.native_size = getattr(capture, "native_size", None)
             try:
                 progress["pending"] = move
                 async with asyncio.timeout(25):

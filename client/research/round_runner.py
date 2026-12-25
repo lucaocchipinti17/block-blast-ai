@@ -1,4 +1,4 @@
-"""Supervised rounds for the calibrated 1179 x 2556 portrait simulator."""
+"""Supervised rounds in reference coordinates for portrait simulator screens."""
 import asyncio
 import json
 import logging
@@ -31,6 +31,7 @@ from client.engine.interface import HeuristicSolver
 from client.engine.model import HeuristicAgent
 from client.planner.service import PlanningService
 from accuracy_replay import read_board, read_tray
+from screen_geometry import REFERENCE_WIDTH, reference_frame, touch_fraction
 
 
 class Pause(Exception):
@@ -42,6 +43,7 @@ class PlacementFailed(Pause):
 
 
 def cells(frame, size):
+    frame = reference_frame(frame)
     mask = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), (0, 36, 140), (180, 255, 255))
     stats = cv2.connectedComponentsWithStats(mask)[2]
     return np.array([(x + w / 2, y + h / 2) for x, y, w, h, area in stats
@@ -52,7 +54,7 @@ def cells(frame, size):
 def tray_cells(frame, slot):
     points = cells(frame, 55)
     return points[(points[:, 1] > 1780) & (points[:, 1] < 2085)
-                  & (points[:, 0] // 393 == slot)]
+                  & (points[:, 0] // (REFERENCE_WIDTH / 3) == slot)]
 
 
 TRAY_CENTERS = ((231.5, 1932.), (589.5, 1932.), (947.5, 1932.))
@@ -60,7 +62,7 @@ BOARD_PITCH = 130.
 LIFT_PITCH = 129.
 LIFT_CENTER_Y = 1691.5
 RELEASE_TOLERANCE = 19.
-# Per native pixel on the 1179 × 2556 simulator, fitted separately on both axes.
+# Per reference pixel, fitted separately on both axes.
 MOVEMENT_CURVATURE = 0.000243
 
 # Initial drag correction in board cells. Positive X moves right, positive Y down.
@@ -126,6 +128,7 @@ def travel_steps(distance):
 
 def displacement(frame, move):
     """Fit a translation of the lifted shape, preserving blocks that overlap old cells."""
+    frame = reference_frame(frame)
     destination, offsets = footprint_geometry(move)
     predicted = destination + offsets
     points = cells(frame, 123)
@@ -196,13 +199,17 @@ async def connect(*, recover_capture=False):
 
             info, camera = await open_services()
 
+            display = None
+
             async def capture():
-                nonlocal info, camera
+                nonlocal info, camera, display
                 for attempt in range(2):
                     try:
                         async with asyncio.timeout(4):
-                            if await geometry(info) != (1179, 2556, "rot0"):
-                                raise Pause("Expected 1179 × 2556 native portrait")
+                            current_display = await geometry(info)
+                            if display is not None and current_display != display:
+                                raise Pause("Phone display changed during this session")
+                            display = current_display
                             data = (await camera.capture_screenshot())["image"]
                         break
                     except (*USB_ERRORS, TimeoutError) as error:
@@ -228,8 +235,11 @@ async def connect(*, recover_capture=False):
                             save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
                             raise
                 frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                if frame is None or frame.shape != (2556, 1179, 3):
-                    raise Pause("Unexpected screenshot format")
+                try:
+                    frame = reference_frame(frame, display)
+                except ValueError as error:
+                    raise Pause(str(error)) from error
+                capture.native_size = display[:2]
                 if attempt:
                     event["recovered"] = True
                     save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
@@ -312,14 +322,16 @@ async def run_operation(operation, stop, messages):
 
 
 async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
+    if getattr(capture, "native_size", None):
+        trace["native_size"] = capture.native_size
     position = origin.copy()
     initial_gain = None if continuous else learned_gain(TRACE_PATH)
 
     async def send(kind):
-        await asyncio.wait_for(hid.send_digitizer(*list(position / [1179, 2556]), kind), 2)
+        await asyncio.wait_for(hid.send_digitizer(*touch_fraction(position), kind), 2)
 
     async def travel(end, steps):
-        if not (20 < end[0] < 1159 and 100 < end[1] < 2300):
+        if not (20 < end[0] < REFERENCE_WIDTH - 20 and 100 < end[1] < 2300):
             raise Pause("Correction outside safe area")
         segment = {"steps": steps, "from": position.tolist(), "to": end.tolist()}
         trace["segments"].append(segment)
