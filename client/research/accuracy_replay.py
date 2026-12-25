@@ -37,21 +37,21 @@ def expected_boards():
 
 
 def read_board(frame):
-    """Classify cell interiors for this dark theme. -1 indicates ambiguous evidence."""
+    """Sample a 5x5 interior lattice per cell. -1 indicates ambiguous evidence."""
     height, width = frame.shape[:2]
     if abs(width / height - 393 / 852) > .001:
         raise ValueError("Expected uncropped portrait simulator frame")
+    offsets = np.arange(-24, 25, 12)
+    centers = 130 * np.arange(8)[:, None] + offsets
+    xs = np.rint((134.5 + centers) * width / 1179).astype(int)
+    ys = np.rint((699 + centers) * height / 2556).astype(int)
+    samples = frame[ys[:, None, :, None], xs[None, :, None, :]]
+    bright = samples.max(axis=-1)
+    dark = (bright >= 10) & (bright <= 55)
+    colored = (bright >= 150) & (bright - samples.min(axis=-1) >= 40)
     grid = np.full((8, 8), -1, dtype=np.int8)
-    for row, col in np.ndindex(grid.shape):
-        x = round((134 + 130 * col) * width / 1179)
-        y = round((698 + 130 * row) * height / 2556)
-        radius = round(32 * width / 1179)
-        patch = frame[y-radius:y+radius, x-radius:x+radius]
-        bright = patch.max(axis=2)
-        if np.mean((bright >= 10) & (bright <= 55)) >= .95:
-            grid[row, col] = 0
-        elif np.mean((bright >= 150) & (bright - patch.min(axis=2) >= 40)) >= .90:
-            grid[row, col] = 1
+    grid[dark.mean(axis=(2, 3)) >= .95] = 0
+    grid[colored.mean(axis=(2, 3)) >= .90] = 1
     return grid
 
 

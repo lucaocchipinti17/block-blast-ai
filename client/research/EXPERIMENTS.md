@@ -61,6 +61,16 @@ On 1179 × 2556 captures, the enlarged pitch measured 129 px versus 130 px for t
 
 The offline lateral check copied lifted cell interiors from the supplied images onto a blank background at every legal column at horizontal errors of −52, 0 and +52 px. All 144 measured translations were within 3 px of the injected error. This measures localization on synthetic placements. It does not measure phone movement or accuracy on crowded boards. The runner logs desired travel and measured errors in pixels, estimates movement gain separately per axis during correction and requires alignment within 19 px per axis before intentional release.
 
+## Continuous runner timing and calibration
+
+On the 1179 × 2556 portrait simulator, one live round from detected input to the next tray took 3.84 seconds. Planning took 38.8 ms. All three board checks passed after one correction per move. The nine in-move screenshots took 144–182 ms each, rounded. This run preceded the distance-based drag change.
+
+On the saved initial board, median tray processing fell from about 998 ms (5 runs of the general detector) to 0.54 ms (50 fast reads). The fast path checks centered square components at 57.3 px spacing against the exact piece catalog. Ambiguous trays can still use the slower detector. Sampling 25 interior points per board cell took about 0.057 ms. These timings exclude screenshot transport.
+
+For each axis independently, fit piece travel minus finger travel against finger travel times its absolute value on the first 70 verified first segments with measured errors and no estimated_lift flag. Both coefficients rounded to 0.000243 per native pixel. On the following 43 records, absolute prediction errors were at most 1.47 px horizontally and 1.41 px vertically. This measures recorded movement prediction, not drop success. The continuous runner inverts this curve for the first drag and retains visual feedback. Refit before applying it to other layouts.
+
+Offline checks covered same-device read recovery, repeated read failure, no touch replay, uncertain alignment and round rollover. A lost physical USB device still requires reconnection. Test extended sessions and the new drag estimate on device before treating either as reliable across rounds.
+
 ## Remaining physical trials
 
 Run [setup](SETUP.md) and record model, iOS version/build, actual DDI build, screen mode, orientation, host, cable and package versions. Exclude serials, URLs, pair records, credentials and raw device dumps. Record elapsed onboarding time and each manual approval. Use a new session for each cold connection.

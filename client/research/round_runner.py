@@ -6,7 +6,7 @@ import time
 import sys
 import threading
 import tkinter as tk
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from queue import Empty, Queue
 from tkinter import ttk
@@ -37,6 +37,10 @@ class Pause(Exception):
     """A condition that requires operator review."""
 
 
+class PlacementFailed(Pause):
+    """The touch ended but the placement needs a fresh observation."""
+
+
 def cells(frame, size):
     mask = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), (0, 36, 140), (180, 255, 255))
     stats = cv2.connectedComponentsWithStats(mask)[2]
@@ -56,6 +60,8 @@ BOARD_PITCH = 130.
 LIFT_PITCH = 129.
 LIFT_CENTER_Y = 1691.5
 RELEASE_TOLERANCE = 19.
+# Per native pixel on the 1179 × 2556 simulator, fitted separately on both axes.
+MOVEMENT_CURVATURE = 0.000243
 
 # Initial drag correction in board cells. Positive X moves right, positive Y down.
 HORIZONTAL_OFFSET = 0.0
@@ -175,22 +181,60 @@ def displacement(frame, move):
 
 
 @asynccontextmanager
-async def connect():
+async def connect(*, recover_capture=False):
     serial = await discover()
     if not await inspect_device(serial):
         raise Pause("Developer Mode and mounted image required")
     async with UserspaceRsdTunnel(serial=serial, autopair=False, remotepairing_fallback=False) as rsd:
         if rsd.udid != serial:
             raise Pause("USB device changed")
-        async with DeviceInfoService(rsd) as info, ScreenCaptureService(rsd) as camera:
+        async with AsyncExitStack() as services:
+            async def open_services():
+                info = await services.enter_async_context(DeviceInfoService(rsd))
+                camera = await services.enter_async_context(ScreenCaptureService(rsd))
+                return info, camera
+
+            info, camera = await open_services()
+
             async def capture():
-                if await geometry(info) != (1179, 2556, "rot0"):
-                    raise Pause("Expected 1179 × 2556 native portrait")
-                data = (await camera.capture_screenshot())["image"]
+                nonlocal info, camera
+                for attempt in range(2):
+                    try:
+                        async with asyncio.timeout(4):
+                            if await geometry(info) != (1179, 2556, "rot0"):
+                                raise Pause("Expected 1179 × 2556 native portrait")
+                            data = (await camera.capture_screenshot())["image"]
+                        break
+                    except (*USB_ERRORS, TimeoutError) as error:
+                        if attempt:
+                            event["retry_error"] = type(error).__name__
+                            save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
+                            raise
+                        if not recover_capture:
+                            raise
+                        # Only restart the read services. Never restart a gesture.
+                        event = {"time": time.time(), "stage": "capture recovery",
+                                 "error": type(error).__name__, "recovered": False}
+                        try:
+                            async with asyncio.timeout(3):
+                                current = await discover()
+                                event["same_usb_device"] = current == serial
+                                if current != serial:
+                                    raise Pause("USB device changed during capture")
+                                with suppress(*USB_ERRORS):
+                                    await services.aclose()
+                                info, camera = await open_services()
+                        except BaseException:
+                            save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
+                            raise
                 frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
                 if frame is None or frame.shape != (2556, 1179, 3):
                     raise Pause("Unexpected screenshot format")
+                if attempt:
+                    event["recovered"] = True
+                    save_trace(event, TRACE_PATH.with_name("connection_events.jsonl"))
                 return frame
+
             yield serial, rsd, capture
 
 
@@ -269,7 +313,7 @@ async def run_operation(operation, stop, messages):
 
 async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
     position = origin.copy()
-    initial_gain = learned_gain(TRACE_PATH)
+    initial_gain = None if continuous else learned_gain(TRACE_PATH)
 
     async def send(kind):
         await asyncio.wait_for(hid.send_digitizer(*list(position / [1179, 2556]), kind), 2)
@@ -290,21 +334,24 @@ async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
     try:
         trace["stage"] = "touch down"
         await send(DIGITIZER_EVENT_START)
-        trace["stage"] = "pickup capture"
         await asyncio.sleep(.10)
-        pickup_frame = await capture()
-        if tray_cells(pickup_frame, move.placement.piece_index).size:
-            await asyncio.sleep(.15)
-            pickup_frame = await capture()
-        try:
-            lifted = lifted_center(pickup_frame, move)
-        except Pause:
-            if not continuous:
-                raise
+        if continuous:
+            # Measured across 74 pickups at the calibrated native resolution.
             lifted = np.array([origin[0], LIFT_CENTER_Y])
-            trace["estimated_lift"] = True
+            trace["lift_source"] = "calibrated"
+        else:
+            trace["stage"] = "pickup capture"
+            pickup_frame = await capture()
+            if tray_cells(pickup_frame, move.placement.piece_index).size:
+                await asyncio.sleep(.15)
+                pickup_frame = await capture()
+            lifted = lifted_center(pickup_frame, move)
         destination, _ = footprint_geometry(move)
         desired_motion = destination - lifted
+        if continuous:
+            # Invert motion = travel * (1 + k * abs(travel)) independently per axis.
+            initial_gain = (1 + np.sqrt(1 + 4 * MOVEMENT_CURVATURE * abs(desired_motion))) / 2
+            trace["movement_curvature"] = MOVEMENT_CURVATURE
         distance = desired_motion / initial_gain + drag_offset(move)
         trace.update(lifted=lifted.tolist(), target=destination.tolist(),
                      initial_gain=initial_gain.tolist())
@@ -332,6 +379,13 @@ async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
             if stop.is_set():
                 raise Pause("Stopped by operator")
             print(f"Alignment {attempt + 1} · error (x, y) {error} px", flush=True)
+            if continuous and np.max(abs(error)) >= BOARD_PITCH / 2 and np.max(
+                    abs(error - LIFT_PITCH * np.rint(error / LIFT_PITCH))) <= 8:
+                # A neighboring cell can match the lifted shape almost exactly.
+                trace["suspect_alignment"] = error.tolist()
+                trace["alignment_skipped"] = "Possible whole-cell false match"
+                aligned = True
+                break
             if np.max(abs(error)) <= RELEASE_TOLERANCE:
                 aligned = True
                 break
@@ -344,7 +398,7 @@ async def drag(hid, capture, move, origin, stop, trace, *, continuous=False):
                 trace["stage"] = "correction"
                 await travel(position - correction, 7)
         if not aligned:
-            raise Pause("Could not align the piece")
+            raise PlacementFailed("Could not align the piece")
     except BaseException as error:
         # Keep the original error even if the transport also fails during cleanup.
         try:
